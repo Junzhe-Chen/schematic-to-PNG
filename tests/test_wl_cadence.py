@@ -40,8 +40,10 @@ class CadenceAnnotationTests(unittest.TestCase):
         # rotate(270) maps the first tspan's dy=1em onto +12 in root x.
         self.assertAlmostEqual(float(first.get('data-x')), 135)
         matrix = renderer.parse_transform(first.get('transform'))
-        self.assertAlmostEqual(matrix[1], -1)
-        self.assertAlmostEqual(matrix[2], 1)
+        self.assertAlmostEqual(matrix[0], 1)
+        self.assertAlmostEqual(matrix[1], 0)
+        self.assertAlmostEqual(matrix[2], 0)
+        self.assertAlmostEqual(matrix[3], 1)
 
     def test_different_serializations_of_same_column_match(self):
         root = svg('<text class="annotate_drawing" x="10" y="20" transform="translate(100 200)">w=1u</text>'

@@ -35,14 +35,14 @@ class LabelTests(unittest.TestCase):
         self.assertAlmostEqual(after[4] - before[4], 100)
         self.assertAlmostEqual(after[5] - before[5], 200)
 
-    def test_nested_translation_and_rotation_survive(self):
+    def test_nested_transform_keeps_fraction_position_but_not_rotation(self):
         root = ET.parse(FIXTURES / 'transformed.svg').getroot()
         label = renderer.transistor_labels(root)[0]
         matrix = renderer.parse_transform(label.get('transform'))
-        self.assertAlmostEqual(matrix[0], 0)
-        self.assertAlmostEqual(matrix[1], 1)
-        self.assertAlmostEqual(matrix[2], -1)
-        self.assertAlmostEqual(matrix[3], 0)
+        self.assertAlmostEqual(matrix[0], 1)
+        self.assertAlmostEqual(matrix[1], 0)
+        self.assertAlmostEqual(matrix[2], 0)
+        self.assertAlmostEqual(matrix[3], 1)
         # (10 + half the generated fraction width + 3, 20) is transformed
         # first by translate(30,40), then rotate(90), then translate(100,200).
         center = 10 + float(label.get('data-box-width')) / 2 + 3

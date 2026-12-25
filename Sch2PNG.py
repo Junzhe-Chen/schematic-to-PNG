@@ -13,13 +13,17 @@ Use --show-wl true or --show-wl false to select W/L visibility.
 Instance number/name options retain visible labels using --instance-labels metadata.
 Fonts are loaded explicitly; use --font-file /path/to/font.ttf to override detection.
 This is the background renderer for the Sch2PNG menu in Virtuoso.
-Transistor labels are vertical W-over-L fractions with no units displayed.
+Transistor labels are upright vertical W-over-L fractions with no units displayed.
+W/L, nf and m stay upright when components are rotated or mirrored.
 Values are converted to micrometres; instance multiplicity is not applied.
 Finger and total multiplier annotations become nf= and m= without changing W/L values.
 Use --text-scale 0.25..4 to resize labels (default: 1).
-W/L fractions have a subtle white backdrop. Use --annotation-color and
+W/L fractions have an optional white backdrop (--annotation-background false hides it).
+Use --transparent-background true for a transparent PNG/cleaned SVG.
+Use --annotation-color and
 --bold-annotations to style W/L, nf and m together.
-Original junction dots are scaled to 90%; instance and I/O ports have separate colours.
+Original junction dots are scaled to 90%; instance ports, I/O symbols and I/O names
+have separate colours.
 Cropping measures the rendered transparent drawing, including text, rotated
 labels and stroke edges; padding is in SVG coordinate units. The viewBox changes
 but all circuit coordinates and relative proportions stay unchanged.
@@ -187,7 +191,7 @@ def render(root, *, width=None, height=None, **options):
     return data
 
 
-def crop_to_drawing(root, padding):
+def crop_to_drawing(root, padding, annotation_bounds=()):
     try:
         from PIL import Image
     except ImportError as exc:
@@ -198,12 +202,15 @@ def crop_to_drawing(root, padding):
     # collision avoidance. Include their known extents before the first
     # raster probe; an edge-touch test cannot discover invisible content.
     root_matrix = parse_transform(root.get('transform', ''))
+    generated_bounds = list(annotation_bounds)
     for label in root:
         if 'transistor_wl' not in label.get('class', '').split():
             continue
         bounds = tuple(map(float, label.get('data-bounds', '').split()))
         if len(bounds) != 4 or not all(map(math.isfinite, bounds)):
             raise ValueError('Invalid generated W/L label bounds')
+        generated_bounds.append(bounds)
+    for bounds in generated_bounds:
         corners = [transform_point(root_matrix, px, py)
                    for px in (bounds[0], bounds[2]) for py in (bounds[1], bounds[3])]
         x = min(x, min(p[0] for p in corners) - 2)
@@ -268,6 +275,85 @@ def transform_point(matrix, x, y):
     if not all(map(math.isfinite, result)):
         raise ValueError('SVG coordinates must be finite')
     return result
+
+
+def inverse_matrix(matrix):
+    a, b, c, d, e, f = matrix
+    determinant = a*d - b*c
+    if determinant == 0 or not math.isfinite(determinant):
+        raise ValueError('Upright annotations need nonsingular SVG transforms')
+    return (d / determinant, -b / determinant, -c / determinant, a / determinant,
+            (c*f - d*e) / determinant, (b*e - a*f) / determinant)
+
+
+def upright_annotation_matrix(root, matrix, x, y, parent_matrix=IDENTITY):
+    """Keep the mapped anchor and scale while removing glyph rotation/mirroring."""
+    root_matrix = parse_transform(root.get('transform', ''))
+    full = matrix_multiply(root_matrix, matrix)
+    sx, sy = math.hypot(full[0], full[1]), math.hypot(full[2], full[3])
+    if not all(math.isfinite(v) and v > 0 for v in (sx, sy)):
+        raise ValueError('Upright annotation scales must be positive and finite')
+    px, py = transform_point(full, x, y)
+    parent_inverse = inverse_matrix(matrix_multiply(root_matrix, parent_matrix))
+    return matrix_multiply(parent_inverse, (sx, 0., 0., sy, px, py))
+
+
+def normalize_root_transform(root):
+    """Move an outer SVG transform into drawing coordinates before cropping."""
+    if not root.get('transform'):
+        return
+    x, y, w, h = view_box(root)
+    def dimension(name, default):
+        match = re.fullmatch(rf'({NUMBER})(?:px)?', root.get(name, str(default)).strip())
+        if not match or not math.isfinite(float(match[1])) or float(match[1]) <= 0:
+            raise ValueError('A transformed SVG root needs positive pixel width and height')
+        return float(match[1])
+    width, height = dimension('width', w), dimension('height', h)
+    sx, sy = width / w, height / h
+    align = root.get('preserveAspectRatio', 'xMidYMid meet').split()
+    if align and align[0] == 'defer':
+        align = align[1:]
+    ox = oy = 0.
+    if align != ['none']:
+        if (not align or not re.fullmatch(r'x(Min|Mid|Max)Y(Min|Mid|Max)', align[0])
+                or len(align) > 2 or (len(align) == 2 and align[1] not in ('meet', 'slice'))):
+            raise ValueError('Unsupported root preserveAspectRatio')
+        sx = sy = max(sx, sy) if len(align) == 2 and align[1] == 'slice' else min(sx, sy)
+        fractions = {'Min': 0., 'Mid': .5, 'Max': 1.}
+        ox = fractions[align[0][1:4]] * (width - w*sx)
+        oy = fractions[align[0][5:8]] * (height - h*sy)
+    viewport = (sx, 0., 0., sy, ox - x*sx, oy - y*sy)
+    # An outer SVG rotates about its viewport centre by default. Explicit
+    # transform origins are also expressed in viewport pixels, not user units.
+    origin = root.get('transform-origin', '50% 50%')
+    for declaration in root.get('style', '').split(';'):
+        name, separator, value = declaration.partition(':')
+        if separator and name.strip() == 'transform-origin':
+            origin = re.sub(r'!\s*important\s*$', '', value, flags=re.I).strip()
+    parts = origin.split()
+    if len(parts) == 1:
+        parts = ['center', parts[0]] if parts[0] in ('top', 'bottom') else [parts[0], 'center']
+    if len(parts) == 2 and parts[0] in ('top', 'bottom'):
+        parts.reverse()
+    if len(parts) != 2:
+        raise ValueError('Root transform-origin needs one or two coordinates')
+    def origin_coordinate(value, extent, low, high):
+        if value in (low, 'center', high):
+            return {low: 0., 'center': .5, high: 1.}[value] * extent
+        match = re.fullmatch(rf'({NUMBER})(px|%)?', value)
+        if not match or not math.isfinite(float(match[1])):
+            raise ValueError('Unsupported root transform-origin coordinate')
+        return float(match[1]) * (extent / 100 if match[2] == '%' else 1)
+    px = origin_coordinate(parts[0], width, 'left', 'right')
+    py = origin_coordinate(parts[1], height, 'top', 'bottom')
+    native = matrix_multiply((1., 0., 0., 1., px, py), matrix_multiply(
+        parse_transform(root.attrib.pop('transform')), (1., 0., 0., 1., -px, -py)))
+    # Root transforms act outside the viewBox: G = inverse(V) * R * V.
+    matrix = matrix_multiply(inverse_matrix(viewport), matrix_multiply(native, viewport))
+    group = ET.Element('{%s}g' % SVG, {
+        'transform': 'matrix(' + ' '.join(f'{v:.12g}' for v in matrix) + ')'})
+    group.extend(list(root))
+    root[:] = [group]
 
 
 def parse_transform(value):
@@ -410,6 +496,35 @@ def fraction_text_metrics(content, font_path):
     return tuple(value / 1024 for value in font.getbbox(content, anchor='ls'))
 
 
+@lru_cache(maxsize=512)
+def annotation_text_metrics(content, font_path):
+    from PIL import ImageFont
+    font = ImageFont.truetype(font_path, 1024)
+    return (tuple(value / 1024 for value in font.getbbox(content, anchor='ls')),
+            font.getlength(content) / 1024)
+
+
+def parameter_bounds(root, parameters, bold):
+    """Include upright counts even when entirely outside the old SVG viewport."""
+    if not parameters:
+        return []
+    contexts = annotation_contexts(root)
+    font_path, _ = resolve_font(FONT_REQUEST)
+    bounds = []
+    for element in parameters:
+        box, advance = annotation_text_metrics(''.join(element.itertext()), font_path)
+        size = effective_font_size(element, contexts)
+        x, y, anchor = annotation_text_origin(element, contexts)
+        x -= {'start': 0., 'middle': .5, 'end': 1.}[anchor] * advance * size
+        margin = 1 + (size * .035 / 2 if bold else 0)
+        corners = [transform_point(contexts[element][1], px, py)
+                   for px in (x + box[0]*size - margin, x + box[2]*size + margin)
+                   for py in (y + box[1]*size - margin, y + box[3]*size + margin)]
+        bounds.append((min(p[0] for p in corners), min(p[1] for p in corners),
+                       max(p[0] for p in corners), max(p[1] for p in corners)))
+    return bounds
+
+
 def style_annotation(element, color, bold, font_size):
     """Embolden with a small outline, including fonts without a bold face.
 
@@ -479,8 +594,8 @@ def same_annotation_column(matrix, x, y, other_matrix, other_x, other_y):
 
 
 def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
-                      bold_annotations=False):
-    """Build W/L fractions without discarding source coordinate transforms.
+                      bold_annotations=False, annotation_background=True):
+    """Build upright W/L fractions at their transformed source positions.
 
     Accept Cadence's numeric w=/l= and w:/l: forms. Pair within one parent,
     orientation and annotation column; never guess between several lengths.
@@ -578,20 +693,21 @@ def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
         local_bottom = baselines[1] + metrics[1][3] + text_scale
         direction = {'start': 1, 'middle': 0, 'end': -1}[anchor]
         center = x + direction * (fraction_width / 2 + 3)
-        label_matrix = matrix_multiply(matrix, (1., 0., 0., 1., center, y))
+        label_matrix = upright_annotation_matrix(root, matrix, center, y)
         label = ET.Element('{%s}g' % SVG, {
             'class': 'transistor_wl', 'data-width': numerator, 'data-length': denominator,
             'data-box-width': str(fraction_width)})
         # Draw beneath the fraction but above existing schematic text. The
         # tight, translucent white patch reduces collisions without a box border.
-        ET.SubElement(label, '{%s}rect' % SVG, {
-            'class': 'wl_backdrop',
-            'x': f'{-fraction_width / 2 - text_scale:.12g}',
-            'y': f'{local_top:.12g}',
-            'width': f'{fraction_width + 2 * text_scale:.12g}',
-            'height': f'{local_bottom - local_top:.12g}',
-            'rx': f'{text_scale:.12g}',
-            'style': 'fill:#ffffff;fill-opacity:0.88;stroke:none'})
+        if annotation_background:
+            ET.SubElement(label, '{%s}rect' % SVG, {
+                'class': 'wl_backdrop',
+                'x': f'{-fraction_width / 2 - text_scale:.12g}',
+                'y': f'{local_top:.12g}',
+                'width': f'{fraction_width + 2 * text_scale:.12g}',
+                'height': f'{local_bottom - local_top:.12g}',
+                'rx': f'{text_scale:.12g}',
+                'style': 'fill:#ffffff;fill-opacity:0.88;stroke:none'})
         for value, baseline in zip((numerator, denominator), baselines):
             text = ET.SubElement(label, '{%s}text' % SVG, {
                 'x': '0', 'y': str(baseline), 'text-anchor': 'middle',
@@ -603,7 +719,8 @@ def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
             'x1': str(-fraction_width / 2), 'x2': str(fraction_width / 2),
             'y1': '0', 'y2': '0',
             'style': f'stroke:{annotation_color};'
-                     f'stroke-width:{(1.6 if bold_annotations else 1.2) * text_scale:g};fill:none'})
+                     f'stroke-width:{(1.6 if bold_annotations else 1.2) * text_scale:g};'
+                     'stroke-linecap:round;fill:none'})
         labels.append(label)
         placements.append((label, label_matrix, fraction_width, local_top, local_bottom))
     if any(axis == 'l' and separator == '=' and id(element) not in used
@@ -612,7 +729,7 @@ def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
     if not labels:
         print('No W/L annotations found. Exporting without fractions.', file=sys.stderr)
         return []
-    # Move collisions in root coordinates while retaining rotation/scale.
+    # Move collisions in root coordinates without changing upright orientation.
     occupied = []
     for label, matrix, width, local_top, local_bottom in sorted(
             placements, key=lambda entry: (entry[1][5], entry[1][4])):
@@ -816,16 +933,31 @@ def rewrite_parameter(element, content, contexts):
     add_style(element, f'font-size:{size:.12g}px !important;text-anchor:{anchor} !important')
 
 
+def make_parameter_upright(root, element, contexts):
+    """Cancel the parent rotation while preserving inherited text styling."""
+    parent, matrix = contexts[element]
+    parent_matrix = contexts.get(parent, (None, IDENTITY))[1]
+    x, y, _ = annotation_text_origin(element, contexts)
+    upright = upright_annotation_matrix(root, matrix, x, y, parent_matrix)
+    element.set('x', '0')
+    element.set('y', '0')
+    element.attrib.pop('rotate', None)
+    element.set('transform', 'matrix(' + ' '.join(f'{v:.12g}' for v in upright) + ')')
+
+
 def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
           *, show_instance_number=False, show_instance_name=False, instance_labels=None,
           show_fingers=False, show_multiplier=False, ignore_disabled=False,
           instance_port_color='#000000', text_scale=1.0,
-          annotation_color='#222222', bold_annotations=False):
+          annotation_color='#222222', bold_annotations=False,
+          annotation_background=True, io_label_color=None, transparent_background=False):
     if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
     if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
         raise ValueError('Text scale must be between 0.25 and 4')
-    for name, color in (('I/O port', io_color), ('Instance port', instance_port_color),
+    if io_label_color is None:
+        io_label_color = io_color
+    for name, color in (('I/O port', io_color), ('I/O name', io_label_color), ('Instance port', instance_port_color),
                         ('Annotation', annotation_color)):
         if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
             raise ValueError(f'{name} colour must be a six-digit hex colour, e.g. #0066A6')
@@ -845,9 +977,11 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
     root = tree.getroot()
     if root.tag != '{%s}svg' % SVG:
         raise ValueError('Input must be an SVG document')
-    io_labels = io_port_labels(root) if io_color != instance_port_color else set()
+    normalize_root_transform(root)
+    io_labels = io_port_labels(root) if io_label_color != instance_port_color else set()
     labels = transistor_labels(root, text_scale, annotation_color=annotation_color,
-                               bold_annotations=bold_annotations) if show_wl else []
+                               bold_annotations=bold_annotations,
+                               annotation_background=annotation_background) if show_wl else []
     parameters = parameter_labels(root, show_fingers, show_multiplier)
     contexts = annotation_contexts(root)
     for parent in list(root.iter()):
@@ -871,8 +1005,10 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
                 rewrite_parameter(element, parameters[element], contexts)
             if tag in GEOMETRY:
                 add_style(element, f'stroke-width:{thickness};vector-effect:none')
+                if 'wire_drawing' in classes and tag in ('line', 'path', 'polyline'):
+                    add_style(element, 'stroke-linecap:round;stroke-linejoin:round')
             if tag == 'text' and 'pin_label' in classes:
-                color = io_color if element in io_labels else instance_port_color
+                color = io_label_color if element in io_labels else instance_port_color
                 add_style(element, f'fill:{color};stroke:none')
             if tag == 'circle' and 'wire_drawing' in classes:
                 element.set('r', f"{float(element.get('r')) * 0.9:g}")
@@ -891,6 +1027,8 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
 
                 # Cadence's top-level I/O port arrows.
                 add_style(element, f'stroke:{io_color};fill:{io_color}')
+    for element in parameters:
+        make_parameter_upright(root, element, contexts)
     # Classify ports and resolve original baselines before resizing labels.
     # Fractions already include text_scale in their layout and bounds.
     scale_text(root, text_scale)
@@ -902,7 +1040,9 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
     # Use exactly the same text layout for measurement, SVG and PNG.
     prepare_fonts(root)
     root.set('preserveAspectRatio', 'xMidYMid meet')
-    crop_to_drawing(root, padding)
+    if transparent_background:
+        add_style(root, 'background:none;background-color:transparent')
+    crop_to_drawing(root, padding, parameter_bounds(root, parameters, bold_annotations))
     return tree
 
 
@@ -913,6 +1053,7 @@ DEFAULTS = {
     'show_fingers': 'false', 'show_multiplier': 'false',
     'instance_port_color': '#000000', 'text_scale': 1.0,
     'annotation_color': '#222222', 'bold_annotations': 'false',
+    'annotation_background': 'true', 'transparent_background': 'false',
 }
 
 
@@ -978,6 +1119,10 @@ def interactive_options(args):
             hint='Enter a colour such as #0066A6.')
     if args.bold_annotations is None:
         args.bold_annotations = ask('Bold annotations (W/L, nf, m)? (y/n)', 'n', yes_no)
+    if args.annotation_background is None:
+        args.annotation_background = ask('White W/L background? (y/n)', 'y', yes_no)
+    if args.transparent_background is None:
+        args.transparent_background = ask('Transparent export background? (y/n)', 'n', yes_no)
     if args.instance_port_color is None:
         args.instance_port_color = ask('Instance port colour (#RRGGBB)', DEFAULTS['instance_port_color'],
             valid=lambda v: bool(re.fullmatch(r'#[0-9a-fA-F]{6}', v)),
@@ -995,9 +1140,13 @@ def interactive_options(args):
                            lambda v: math.isfinite(v) and v >= 0,
                            'Enter a nonnegative finite number.')
     if args.io_color is None:
-        args.io_color = ask('I/O pin colour (#RRGGBB)', DEFAULTS['io_color'],
+        args.io_color = ask('I/O port colour (#RRGGBB)', DEFAULTS['io_color'],
                             valid=lambda v: bool(re.fullmatch(r'#[0-9a-fA-F]{6}', v)),
                             hint='Enter a colour such as #91C9E8.')
+    if args.io_label_color is None:
+        args.io_label_color = ask('I/O name colour (#RRGGBB)', args.io_color,
+                                  valid=lambda v: bool(re.fullmatch(r'#[0-9a-fA-F]{6}', v)),
+                                  hint='Enter a colour such as #0066A6.')
     # Explicit output options supplied with the command take precedence.
     if args.output is None and args.png is None and not args.stdout and args.extension_mode != 'true':
         formats = ask('Output format (svg/png/both)', 'png', str.lower,
@@ -1055,8 +1204,13 @@ def main(argv=None):
                         help='W/L, nf and m colour as #RRGGBB (default: #222222)')
     parser.add_argument('--bold-annotations', choices=('true', 'false'),
                         help='Embolden W/L, nf and m labels (default: false)')
+    parser.add_argument('--annotation-background', choices=('true', 'false'),
+                        help='White backdrop behind W/L fractions (default: true)')
+    parser.add_argument('--transparent-background', choices=('true', 'false'),
+                        help='Transparent PNG/cleaned SVG canvas (default: false)')
     parser.add_argument('--padding', type=float, help='Crop margin (default: 32)')
-    parser.add_argument('--io-color', help='Top-level I/O arrow and label colour (default: #000000)')
+    parser.add_argument('--io-color', help='Top-level I/O arrow colour (default: #000000)')
+    parser.add_argument('--io-label-color', help='I/O name colour (default: matches --io-color)')
     parser.add_argument('--instance-port-color', help='Instance pin and label colour (default: #000000)')
     parser.add_argument('--show-fingers', choices=('true', 'false'), help='Include finger counts (default: false)')
     parser.add_argument('--show-multiplier', choices=('true', 'false'), help='Include multipliers (default: false)')
@@ -1127,9 +1281,13 @@ def main(argv=None):
                      instance_port_color=args.instance_port_color,
                      text_scale=args.text_scale,
                      annotation_color=args.annotation_color,
-                     bold_annotations=args.bold_annotations == 'true')
+                     bold_annotations=args.bold_annotations == 'true',
+                     annotation_background=args.annotation_background == 'true',
+                     io_label_color=args.io_label_color,
+                     transparent_background=args.transparent_background == 'true')
         if args.png:
-            data = render(tree.getroot(), background='#ffffff', width=args.png_width)
+            background = None if args.transparent_background == 'true' else '#ffffff'
+            data = render(tree.getroot(), background=background, width=args.png_width)
             save_png(args.png, data)
             print(f'Saved PNG: {args.png.resolve()}', file=sys.stderr)
         if args.output:

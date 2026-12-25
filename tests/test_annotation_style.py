@@ -145,6 +145,17 @@ class AnnotationRenderingTests(unittest.TestCase):
                         for (r1, g1, b1), (r2, g2, b2) in zip(pixels(before), pixels(after)))
         self.assertGreater(lightened, 100)
 
+    def test_backdrop_switch_changes_only_the_white_patch(self):
+        roots = [clean(annotation_background=enabled, annotation_color=BLUE,
+                       bold_annotations=True, text_scale=1.5) for enabled in (True, False)]
+        fractions = [next(element for element in root if element.get('class') == 'transistor_wl')
+                     for root in roots]
+        self.assertEqual(len(fractions[0].findall(SVG + 'rect')), 1)
+        self.assertEqual(len(fractions[1].findall(SVG + 'rect')), 0)
+        self.assertEqual(fractions[0].attrib, fractions[1].attrib)
+        self.assertEqual([ET.tostring(element) for element in fractions[0] if element.tag != SVG + 'rect'],
+                         [ET.tostring(element) for element in fractions[1]])
+
     def test_bold_adds_visible_ink_to_each_annotation_and_keeps_baselines(self):
         normal = clean(annotation_color=BLUE)
         bold = clean(annotation_color=BLUE, bold_annotations=True)
@@ -170,13 +181,47 @@ class AnnotationRenderingTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 renderer.main([str(source), '--output', str(target), '--annotation-color', BLUE,
                                '--bold-annotations', 'true', '--show-fingers', 'true',
-                               '--show-multiplier', 'true'])
+                               '--show-multiplier', 'true', '--annotation-background', 'false'])
             root = ET.parse(target).getroot()
             texts = list(root.iter(SVG + 'text'))
             self.assertTrue(any(''.join(element.itertext()) == 'nf=4' for element in texts))
             self.assertTrue(any(''.join(element.itertext()) == 'm=8' for element in texts))
             self.assertTrue(all(property_value(element, 'fill') == BLUE for element in texts))
             self.assertTrue(all(property_value(element, 'stroke') == BLUE for element in texts))
+            self.assertFalse(any(element.get('class') == 'wl_backdrop' for element in root.iter()))
+
+    def test_cli_transparent_page_has_alpha_and_keeps_visible_drawing(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.svg'
+            original = schematic(CONTENT)
+            original.set('style', 'background:white;background-color:white')
+            source.write_text(ET.tostring(original, encoding='unicode'))
+            images = []
+            for transparent in (False, True):
+                output = Path(directory) / ('transparent.png' if transparent else 'white.png')
+                arguments = [str(source), '--png', str(output), '--png-width', '600',
+                             '--annotation-background', 'false', '--show-fingers', 'true',
+                             '--show-multiplier', 'true']
+                if transparent:
+                    arguments += ['--transparent-background', 'true']
+                with contextlib.redirect_stderr(io.StringIO()):
+                    renderer.main(arguments)
+                with Image.open(output) as image:
+                    images.append(image.convert('RGBA'))
+            white, transparent = images
+            self.assertEqual(white.size, transparent.size)
+            self.assertEqual(white.getchannel('A').getextrema(), (255, 255))
+            self.assertEqual(transparent.getchannel('A').getextrema(), (0, 255))
+            self.assertEqual(transparent.getpixel((0, 0))[3], 0)
+            self.assertIsNotNone(transparent.getchannel('A').getbbox())
+            self.assertTrue(any(min(red, green, blue) < 100
+                                for red, green, blue in pixels(white.convert('RGB'))))
+
+    def test_transparent_page_does_not_disable_fraction_backdrop(self):
+        root = clean(transparent_background=True, annotation_background=True)
+        fraction = next(element for element in root if element.get('class') == 'transistor_wl')
+        self.assertEqual(len(fraction.findall(SVG + 'rect')), 1)
 
 
 if __name__ == '__main__':

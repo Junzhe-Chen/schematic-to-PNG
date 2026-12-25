@@ -35,26 +35,33 @@ hiSetBindKey("Schematics" "Ctrl Shift <Key>E" "Sch2PNG()")
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| **Include W/L** | Replace numeric `w=`/`w:` and `l=`/`l:` pairs with compact vertical W-over-L fractions in micrometres. | On |
+| **Include W/L** | Replace numeric `w=`/`w:` and `l=`/`l:` pairs with compact upright W-over-L fractions in micrometres. | On |
 | **Include finger count (nf)** | Rewrite visible `nf`, `finger` or `fingers` annotations as `nf=<count>`. | Off |
 | **Include total multiplier (m)** | Rewrite `totalM` as `m=<total>`; use a standalone `m`, `mult` or `multiplier` when no nearby total is shown. | Off |
 | **Ignore disabled instances and attached wires** | Exclude `nlAction="ignore"` instances and their dangling wire branches, using a temporary copy. | Off |
 | **Include instance number (M0/I3)** | Retain visible instance identifiers from the schematic database. | Off |
 | **Include instance name (cell/model)** | Retain visible cell names and the CDF `model` parameter, when available. | Off |
-| **Output filename** | Custom basename for the SVG and PNG; blank selects automatic library/cell/view paths. | Blank |
+| **Output filename** | Custom basename for the SVG and PNG; blank uses `library-cell-view` directly in the selected folder. | Blank |
 | **PNG width** | Output width in pixels; height follows the drawing's aspect ratio. | 4,400 |
 | **Padding** | Margin around visible content, in SVG units. | 32 |
-| **Line width** | Drawing stroke width in SVG units. | 3.5 |
+| **Line width** | Drawing stroke width in SVG units; wire ends and corners are rounded. | 3.5 |
 | **Text scale (25–400%)** | Resize all labels, including W/L, without scaling circuit geometry. | 100% |
 | **Annotation colour** | Shared six-digit hex colour for W/L text and dividing bars, `nf=` and `m=` labels. | `#222222` |
 | **Bold annotations (W/L, nf, m)** | Make W/L, finger-count and multiplier text heavier. | Off |
+| **White W/L background** | Add a small translucent white backdrop behind W/L fractions. | On |
+| **Transparent export background** | Export PNG/cleaned SVG with a transparent canvas. | Off |
 | **Instance port colour** | Six-digit hex colour for instance pin markers and labels. | `#000000` |
-| **I/O port colour** | Separate six-digit hex colour for top-level I/O arrows and their labels. | `#000000` |
+| **I/O port colour** | Six-digit hex colour for top-level I/O arrows. | `#000000` |
+| **I/O name colour** | Independent six-digit hex colour for top-level I/O names. | Initially matches I/O port colour |
 | **Font file** | Explicit font path, or blank for automatic discovery. | Blank |
 
 Instance number means an identifier such as `M0`, not multiplicity such as `m=4`. Counts use `nf=` and `m=` without changing W/L or multiplying values. `totalM` takes precedence over a local multiplier in the same annotation column. Simulator-only `simM` and fin-count `nfin` labels are omitted because they are not necessarily total multipliers or finger counts. Both count checkboxes can be enabled together. Wire/pin labels remain visible regardless of the instance checkboxes.
 
-W/L fractions use measured text widths and tight spacing around the dividing bar. A small white backdrop at 88% opacity improves readability over other text while leaving underlying drawing faintly visible. **Annotation colour** and **Bold annotations** apply together to W/L, `nf=` and `m=`; port and wire labels retain their own styles. Set **Text scale** to 80% for smaller labels or 125% for larger labels. Existing text baselines stay fixed; larger labels can overlap nearby circuit geometry.
+W/L always reads upright with width above length; `nf=` and `m=` remain horizontal even when the component is rotated or mirrored. Their source positions are transformed into the schematic's coordinates before drawing the upright text. Port, wire and instance labels keep their original orientation.
+
+W/L fractions use measured text widths and tight spacing around the dividing bar. **White W/L background** adds a small white backdrop at 88% opacity; clear the checkbox to remove it. **Annotation colour** and **Bold annotations** apply together to W/L, `nf=` and `m=`. Set **Text scale** to 80% for smaller labels or 125% for larger labels. Larger labels can overlap nearby circuit geometry.
+
+Enable **Transparent export background** for PNG alpha transparency. The W/L backdrop is independent: turn **White W/L background** off as well to remove its white patches. Wire ends, wire corners and fraction-bar ends are rounded.
 
 These options retain labels already present in the SVG. Make hidden labels visible in Virtuoso before exporting. Cell/model identification uses database values and exact text matches on annotation layers; custom PDK label formats or differently named model parameters may need adaptation. Rotated annotations and first-tspan offsets are supported. Unsupported W/L expressions and genuinely ambiguous pairs produce a diagnostic with the offending width and position; disable **Include W/L** to export without fractions. A schematic with no MOS dimensions exports normally.
 
@@ -78,10 +85,10 @@ With **Output filename** blank, a schematic in `analog_lib/current_gen/schematic
 
 | File relative to the output root | Contents |
 | --- | --- |
-| `analog_lib/current_gen/schematic.svg` | Original Cadence SVG |
-| `analog_lib/current_gen/schematic.png` | Processed, cropped PNG |
+| `analog_lib-current_gen-schematic.svg` | Original Cadence SVG |
+| `analog_lib-current_gen-schematic.png` | Processed, cropped PNG |
 
-Including library and view names prevents automatic exports of same-named cells in different libraries from colliding. A custom filename, such as `current-source`, instead writes `current-source.svg` and `current-source.png` directly in the selected output root. Enter a filename rather than a path; Sch2PNG manages the extensions and accepts an optional `.png` or `.svg` suffix. Clear it to restore automatic naming. Custom names intentionally reuse their paths, so choose distinct names for separate circuits.
+Both files are saved directly in the selected output folder, with hyphens between library, cell and view. A custom filename, such as `current-source`, instead writes `current-source.svg` and `current-source.png` there. Enter a filename rather than a path; Sch2PNG manages the extensions and accepts an optional `.png` or `.svg` suffix. Clear it to restore automatic naming. Existing exports in the older subfolder layout are left in place.
 
 - **Export PNG To…** chooses another output root for one export. It uses the current filename setting. Cancel writes nothing and leaves settings unchanged.
 - **Settings… → Output folder / Browse…** changes the root for this session. Missing directories are created during export.
@@ -123,9 +130,12 @@ Sch2PNGOptions['multiplier] = nil
 Sch2PNGOptions['textScale] = 100.0 ; percentage, 25 through 400
 Sch2PNGOptions['annotationColor] = "#222222"
 Sch2PNGOptions['annotationBold] = nil
+Sch2PNGOptions['annotationBackground] = t ; nil removes the white W/L backdrop
+Sch2PNGOptions['transparentBackground] = nil ; t exports a transparent canvas
 Sch2PNGOptions['ignoreDisabled] = nil
 Sch2PNGOptions['instanceColor] = "#000000"
-Sch2PNGOptions['color] = "#000000" ; top-level I/O colour
+Sch2PNGOptions['color] = "#000000" ; top-level I/O arrow colour
+Sch2PNGOptions['ioLabelColor] = "#000000" ; top-level I/O name colour
 Sch2PNGOutputName = "" ; automatic naming; or a custom base name
 Sch2PNGFontFile = ""   ; automatic font; or an absolute font path
 ```
@@ -147,14 +157,21 @@ python3 Sch2PNG.py input.svg --output cleaned.svg --png output.png
 python3 Sch2PNG.py input.svg --png output.png --show-wl false \
   --png-width 2200 --line-width 2.5 --padding 24 --io-color '#0066A6'
 
-# Show nf=/m= labels, reduce text size and colour ports independently.
+# Show nf=/m= labels, reduce text size and colour ports/names independently.
 python3 Sch2PNG.py input.svg --png output.png --show-fingers true \
   --show-multiplier true --text-scale 0.8 \
-  --instance-port-color '#0066A6' --io-color '#A60040'
+  --instance-port-color '#0066A6' --io-color '#A60040' --io-label-color '#222222'
 
 # Give W/L, nf= and m= a shared colour and heavier text.
 python3 Sch2PNG.py input.svg --png output.png --show-fingers true \
   --show-multiplier true --annotation-color '#174A7E' --bold-annotations true
+
+# Keep upright W/L labels without a white backdrop.
+python3 Sch2PNG.py input.svg --png output.png --annotation-background false
+
+# Transparent canvas with no white W/L patches.
+python3 Sch2PNG.py input.svg --png transparent.png \
+  --transparent-background true --annotation-background false
 
 # Select a font explicitly.
 python3 Sch2PNG.py input.svg --png output.png --font-file /path/to/font.ttf
@@ -165,6 +182,8 @@ python3 Sch2PNG.py --help
 ```
 
 With no output options, Python writes a PNG beside the input with the same base name. `--output` writes a cleaned SVG, while `--stdout` emits cleaned SVG XML. Even cleaned-SVG processing needs both dependencies because cropping measures rendered pixels. Input, metadata and output paths must differ. When using the interactive SVG option, choose a different basename or directory from the input.
+
+If `--io-label-color` is omitted, I/O names use `--io-color` for compatibility with earlier commands. Settings stores the two colours independently; on first upgrade the name colour starts with the existing I/O port colour.
 
 The Virtuoso extension supplies instance metadata automatically. Standalone Python needs an explicit UTF-8 TSV file to distinguish identifiers from cell/model names. Each line is either `number`, a tab and an identifier, or `name`, a tab and a cell/model name. For example:
 

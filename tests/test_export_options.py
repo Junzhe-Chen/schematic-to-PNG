@@ -88,6 +88,36 @@ class ExportOptionRenderingTests(unittest.TestCase):
         self.assertEqual(styles(by_id['junction'])['stroke'], '#000000')
         self.assertEqual(styles(by_id['wire'])['stroke'], '#000000')
 
+    def test_io_symbol_name_and_instance_colours_are_independent(self):
+        instance_color, label_color = '#1155CC', '#228833'
+        # The second case exercises classification when arrow and instance
+        # colours match but I/O names need a different colour.
+        for symbol_color in ('#CC5511', instance_color):
+            with self.subTest(symbol_color=symbol_color):
+                root = renderer.clean(FIXTURE, show_wl=False, io_color=symbol_color,
+                                      io_label_color=label_color,
+                                      instance_port_color=instance_color).getroot()
+                by_id = {element.get('id'): element for element in root.iter() if element.get('id')}
+                for name in ('io-end-label', 'io-start-label', 'io-rotated-label'):
+                    self.assertEqual(styles(by_id[name])['fill'], label_color, name)
+                for name in ('io-end-arrow', 'io-start-arrow', 'io-rotated-arrow'):
+                    self.assertEqual(styles(by_id[name])['fill'], symbol_color, name)
+                    self.assertEqual(styles(by_id[name])['stroke'], symbol_color, name)
+                self.assertEqual(styles(by_id['instance-label'])['fill'], instance_color)
+                self.assertEqual(styles(by_id['instance-pin'])['fill'], instance_color)
+                self.assertEqual(styles(by_id['wire-label'])['fill'], '#135713')
+
+    def test_none_io_name_colour_keeps_legacy_symbol_colour(self):
+        root = renderer.clean(FIXTURE, show_wl=False, io_color='#CC5511',
+                              io_label_color=None, instance_port_color='#1155CC').getroot()
+        by_id = {element.get('id'): element for element in root.iter() if element.get('id')}
+        for name in ('io-end-label', 'io-start-label', 'io-rotated-label'):
+            self.assertEqual(styles(by_id[name])['fill'], '#CC5511')
+
+    def test_invalid_io_name_colour_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, '[Cc]olou?r'):
+            renderer.clean(FIXTURE, show_wl=False, io_label_color='green')
+
     def test_provenance_allows_already_filtered_input(self):
         tree = renderer.clean(FIXTURE, show_wl=False, ignore_disabled=True,
                               instance_labels={'filtered': {'nlAction=ignore'}})
@@ -103,14 +133,21 @@ class ExportOptionRenderingTests(unittest.TestCase):
         from PIL import Image
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'options.png'
+            svg_output = Path(directory) / 'options.svg'
             with contextlib.redirect_stderr(io.StringIO()):
-                renderer.main([str(FIXTURE), '--png', str(output), '--png-width', '600',
+                renderer.main([str(FIXTURE), '--png', str(output), '--output', str(svg_output),
+                               '--png-width', '600',
                                '--show-wl', 'false', '--show-fingers', 'true',
                                '--show-multiplier', 'true', '--instance-port-color', '#1155CC',
-                               '--io-color', '#CC5511', '--text-scale', '0.8'])
+                               '--io-color', '#CC5511', '--io-label-color', '#228833',
+                               '--text-scale', '0.8'])
             with Image.open(output) as image:
                 self.assertEqual(image.width, 600)
                 self.assertGreater(image.height, 0)
+            by_id = {element.get('id'): element for element in ET.parse(svg_output).getroot().iter()
+                     if element.get('id')}
+            self.assertEqual(styles(by_id['io-end-label'])['fill'], '#228833')
+            self.assertEqual(styles(by_id['io-end-arrow'])['fill'], '#CC5511')
 
 
 if __name__ == '__main__':

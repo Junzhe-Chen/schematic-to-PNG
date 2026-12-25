@@ -23,11 +23,19 @@ unless(boundp('Sch2PNGOptions)
   Sch2PNGOptions['multiplier] = nil
   Sch2PNGOptions['ignoreDisabled] = nil
   Sch2PNGOptions['annotationBold] = nil
+  Sch2PNGOptions['transparentBackground] = nil
 )
 ; Migrate an existing session without overwriting its I/O colour preference.
 unless(Sch2PNGOptions['instanceColor] Sch2PNGOptions['instanceColor] = "#000000")
+unless(Sch2PNGOptions['ioLabelColor] Sch2PNGOptions['ioLabelColor] = Sch2PNGOptions['color])
 unless(Sch2PNGOptions['textScale] Sch2PNGOptions['textScale] = 100.0)
 unless(Sch2PNGOptions['annotationColor] Sch2PNGOptions['annotationColor] = "#222222")
+; A separate migration marker distinguishes a saved nil preference from an
+; option absent in older sessions. Reloading must preserve background=off.
+unless(boundp('Sch2PNGBackgroundInitialized)
+  Sch2PNGOptions['annotationBackground] = t
+  Sch2PNGBackgroundInitialized = t
+)
 unless(boundp('Sch2PNGJobs) Sch2PNGJobs = makeTable('Sch2PNGJobs nil))
 unless(boundp('Sch2PNGBusy) Sch2PNGBusy = makeTable('Sch2PNGBusy nil))
 unless(boundp('Sch2PNGJobInputs) Sch2PNGJobInputs = makeTable('Sch2PNGJobInputs nil))
@@ -37,7 +45,7 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 6
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 7
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
     ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
@@ -48,7 +56,7 @@ unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 6
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 6
+  Sch2PNGUIRevision = 7
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -139,9 +147,12 @@ procedure(Sch2PNGStart(svg png labels jobDir)
         Sch2PNGOptions['pixels] Sch2PNGOptions['margin] Sch2PNGOptions['stroke]
         Sch2PNGOptions['textScale] / 100.0)
       " --io-color " Sch2PNGQuote(Sch2PNGOptions['color])
+      " --io-label-color " Sch2PNGQuote(Sch2PNGOptions['ioLabelColor])
       " --instance-port-color " Sch2PNGQuote(Sch2PNGOptions['instanceColor])
       " --annotation-color " Sch2PNGQuote(Sch2PNGOptions['annotationColor])
       " --bold-annotations " if(Sch2PNGOptions['annotationBold] then "true" else "false")
+      " --annotation-background " if(Sch2PNGOptions['annotationBackground] then "true" else "false")
+      " --transparent-background " if(Sch2PNGOptions['transparentBackground] then "true" else "false")
       " --show-wl " if(Sch2PNGOptions['fractions] then "true" else "false")
       " --show-fingers " if(Sch2PNGOptions['fingers] then "true" else "false")
       " --show-multiplier " if(Sch2PNGOptions['multiplier] then "true" else "false")
@@ -821,8 +832,7 @@ procedure(Sch2PNGRun(win makePNG folder)
     dir = Sch2PNGGetOutputDir(folder)
     base = Sch2PNGOutputStem(Sch2PNGOutputName)
     if(base == "" then
-      dir = strcat(dir "/" cv~>libName "/" cv~>cellName)
-      base = cv~>viewName
+      base = strcat(cv~>libName "-" cv~>cellName "-" cv~>viewName)
     )
     when(isFile(dir) error("Sch2PNG: Expected a folder, found a file at %s.\n" dir))
     base = strcat(dir "/" base)
@@ -909,6 +919,7 @@ procedure(Sch2PNGApplySettings()
        f->stroke->value && f->stroke->value > 0 &&
        f->textScale->value && f->textScale->value >= 25 && f->textScale->value <= 400 &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->pinColor->value) &&
+       pcreMatchp("^#[0-9a-fA-F]{6}$" f->ioLabelColor->value) &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->instanceColor->value) &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->annotationColor->value) &&
        f->pythonExe->value != "" &&
@@ -921,9 +932,12 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['stroke] = f->stroke->value
       Sch2PNGOptions['textScale] = f->textScale->value
       Sch2PNGOptions['color] = f->pinColor->value
+      Sch2PNGOptions['ioLabelColor] = f->ioLabelColor->value
       Sch2PNGOptions['instanceColor] = f->instanceColor->value
       Sch2PNGOptions['annotationColor] = f->annotationColor->value
       Sch2PNGOptions['annotationBold] = f->annotationBold->value
+      Sch2PNGOptions['annotationBackground] = f->annotationBackground->value
+      Sch2PNGOptions['transparentBackground] = f->transparentBackground->value
       Sch2PNGOptions['fractions] = f->fractions->value
       Sch2PNGOptions['fingers] = f->fingers->value
       Sch2PNGOptions['multiplier] = f->multiplier->value
@@ -939,8 +953,8 @@ procedure(Sch2PNGApplySettings()
     else
       hiSetCallbackStatus(f nil)
       Sch2PNGMessage(strcat("Choose a folder or leave it blank for the project default.\n"
-        "Use a base filename without directory separators; blank uses library/cell/view.\n"
-        "Check widths, padding, text scale (25-400%), port/annotation colours, Python and font file.\n"
+        "Use a base filename without directory separators; blank uses library-cell-view.\n"
+        "Check widths, padding, text scale (25-400%), port/name/annotation colours, Python and font file.\n"
         "See the CIW for folder errors.") t)
       nil
     )
@@ -968,7 +982,10 @@ procedure(Sch2PNGSettings()
         hiCreateFloatField(?name 'textScale ?prompt "Text scale (25-400%)" ?value 100.0)
         hiCreateStringField(?name 'annotationColor ?prompt "Annotation colour (#RRGGBB)" ?value "#222222")
         hiCreateBooleanButton(?name 'annotationBold ?buttonText "Bold annotations (W/L, nf, m)" ?value nil)
+        hiCreateBooleanButton(?name 'annotationBackground ?buttonText "White W/L background" ?value t)
+        hiCreateBooleanButton(?name 'transparentBackground ?buttonText "Transparent export background" ?value nil)
         hiCreateStringField(?name 'pinColor ?prompt "I/O port colour (#RRGGBB)" ?value "#000000")
+        hiCreateStringField(?name 'ioLabelColor ?prompt "I/O name colour (#RRGGBB)" ?value "#000000")
         hiCreateStringField(?name 'instanceColor ?prompt "Instance port colour (#RRGGBB)" ?value "#000000")
         hiCreateBooleanButton(?name 'fractions ?buttonText "Include W/L" ?value t)
         hiCreateBooleanButton(?name 'fingers ?buttonText "Include finger count (nf)" ?value nil)
@@ -995,7 +1012,10 @@ procedure(Sch2PNGSettings()
     Sch2PNGConfigForm->textScale->value = Sch2PNGOptions['textScale]
     Sch2PNGConfigForm->annotationColor->value = Sch2PNGOptions['annotationColor]
     Sch2PNGConfigForm->annotationBold->value = Sch2PNGOptions['annotationBold]
+    Sch2PNGConfigForm->annotationBackground->value = Sch2PNGOptions['annotationBackground]
+    Sch2PNGConfigForm->transparentBackground->value = Sch2PNGOptions['transparentBackground]
     Sch2PNGConfigForm->pinColor->value = Sch2PNGOptions['color]
+    Sch2PNGConfigForm->ioLabelColor->value = Sch2PNGOptions['ioLabelColor]
     Sch2PNGConfigForm->instanceColor->value = Sch2PNGOptions['instanceColor]
     Sch2PNGConfigForm->fractions->value = Sch2PNGOptions['fractions]
     Sch2PNGConfigForm->fingers->value = Sch2PNGOptions['fingers]
