@@ -1,0 +1,76 @@
+# Code guide
+
+[Project overview](../README.md) · [User guide](README.md)
+
+Sch2PNG separates Virtuoso integration from image processing. It transforms Cadence's exported drawing; it does not simulate a circuit or infer electrical connectivity.
+
+## Export flow
+
+```mermaid
+flowchart LR
+    A[Active schematic] --> B[SKILL: private SVG snapshot]
+    B --> C[Publish original SVG]
+    B --> D[Python: clean and label]
+    E[Instance metadata and settings] --> D
+    D --> F[Measure crop and render]
+    F --> G[Publish PNG]
+    G --> H[CIW log and completion dialog]
+```
+
+**Export SVG Only** stops after the original SVG is published. Python can additionally save a cleaned SVG using `--output`.
+
+## Sch2PNG.il
+
+[The SKILL extension](../Sch2PNG.il) owns the menus, settings, paths and background jobs.
+
+| Functions | Responsibility |
+| --- | --- |
+| `Sch2PNGSettings`, `Sch2PNGApplySettings` | Create and validate preferences for labels, filename, folders, dimensions, colours, font and Python. A UI revision marker rebuilds older forms when reloading. New schematic tabs receive the updated menu. |
+| `Sch2PNGGetOutputDir`, `Sch2PNGOutputStem` | Resolve paths and normalise a custom filename. An optional `.png`/`.svg` suffix is removed. Blank selects `<library>/<cell>/<view>` beneath the output root. |
+| `Sch2PNGRun` | Validate the active schematic, reserve a job directory, export `source.svg`, publish the original SVG, and start Python when requested. Startup failures clean up the private files. |
+| `Sch2PNGWriteLabels` | Write the enabled label categories to `labels.tsv`: `inst~>name` for identifiers; cell names and available CDF model values for names. This keeps Python from guessing whether a string denotes an instance or a parameter. |
+| `Sch2PNGPublishSVG` | Copy to a temporary file on the destination filesystem, then rename it into place. Each job has its own source snapshot, so another export cannot change the SVG being rendered. |
+| `Sch2PNGStart`, `Sch2PNGFinished` | Quote every shell argument, launch Python with `ipcBeginProcess`, log both streams and report completion. The callback removes private files and clears the busy state. |
+| `Sch2PNGCancel` | Request termination of this session's jobs. The destination remains busy until the exit callback. A separate cancellation flag avoids mistaking the kill callback for a successful export. |
+
+Settings persist for the session. Assignments after the load line in `.cdsinit` make preferences persistent. Same-path exports deliberately replace previous files; custom names and concurrent sessions targeting the same path use last-completed-write behavior. Private snapshots prevent input corruption but do not impose a global output lock.
+
+## Sch2PNG.py
+
+[The Python renderer](../Sch2PNG.py) uses the standard XML parser, `resvg_py` for rasterisation and Pillow for image/font checks.
+
+1. **Options and input.** `main()` parses CLI options, fills defaults and validates paths. `interactive_options()` provides terminal prompts when the input filename is omitted. All input, metadata and output paths must differ.
+2. **Instance labels.** `read_instance_labels()` reads explicit number/name identities from TSV. `clean()` retains matching annotation text according to the two independent switches. It preserves the text elements, transforms and tspans. Pin/wire labels stay independent; unrelated notes and multiplicity parameters are not retained by these switches. Hidden labels are not reconstructed.
+3. **W/L fractions.** `transistor_labels()` accepts numeric MOS W/L annotations and converts them to micrometres with `Decimal`. Malformed, nonpositive, extreme or unsupported expressions raise useful errors. Pairing requires compatible positions in the same parent group, preventing dimensions from different devices/groups from being combined accidentally.
+4. **Coordinate handling.** `parse_transform()`, `matrix_multiply()` and `annotation_contexts()` compose SVG matrix, translation, scaling, rotation and skew transforms. Generated fractions preserve the source coordinate system when moved to the root. Text-anchor resolution handles presentation attributes, inline style and inheritance. Collision avoidance shifts overlapping fraction boxes while retaining their rotation/scale.
+5. **Cleanup and fonts.** `clean()` keeps selected Cadence classes, styles wires and I/O, shrinks junction dots and pin markers, and inserts the fractions. `resolve_font()` chooses an actual font file; `verify_font_rendering()` checks that sample text produces visible pixels. Both discovery and the probe are cached.
+6. **Cropping.** `crop_to_drawing()` includes generated fraction bounds in its initial measurement canvas, then measures rendered alpha pixels. It expands again if visible content touches an edge, converts the result into SVG units and adds padding. This handles fractions moved entirely beyond the original viewport.
+7. **Output.** `render()` sets the requested PNG dimensions on a temporary SVG root and preserves aspect ratio. `save_png()` and `save_svg()` use `save_atomic()` to stage complete files before replacement. Rendering or staging failures therefore preserve the previous destination file.
+
+The parser targets raw Cadence SVG conventions, not arbitrary SVG authoring features. The optional annotation matching is deliberately exact: a custom PDK's label text may need additional metadata or class support. Fraction collision avoidance considers other fractions, not all circuit geometry.
+
+## Fixes and validation
+
+The implementation addresses the earlier review findings:
+
+| Earlier issue | Current behavior |
+| --- | --- |
+| W/L fractions lost element and ancestor transforms | Transforms are composed into generated label placement; inherited/inline anchors are resolved. |
+| Same-named cells in different libraries collided | Automatic output paths include library, cell and view. Custom names are an explicit override. |
+| Malformed W/L caused an uncaught decimal exception | Strict parsing and controlled conversion produce a concise error; disabling W/L bypasses fraction parsing. |
+| Shifted fractions could be missed by crop measurement | Generated bounds extend the first probe before rendering. |
+| Cleaned SVGs were written directly | SVG and PNG outputs are staged before replacement. |
+| Background jobs shared a mutable source path | Each job owns a reserved directory and immutable source snapshot. |
+| Hung jobs lacked a cancellation action | Menu and Settings expose cancellation, with cleanup on process exit. |
+| Font choice was unavailable in the GUI | Settings exposes the renderer's font-file option. |
+| Reloaded scripts retained outdated forms | UI revision handling rebuilds the form; fresh tabs receive the new menu. |
+
+Install [requirements.txt](../requirements.txt), then run:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The regression suite uses synthetic fixtures under [tests/fixtures](../tests/fixtures). It covers transforms and anchors, grouping, units, malformed/ambiguous dimensions, off-canvas fraction cropping, all instance-toggle combinations, exact matching and preserved tspans, metadata errors, output dimensions and failed-write preservation. Raster tests render actual PNGs; they skip when dependencies are missing.
+
+Validation was performed with Python 3.15.0, `resvg-py` 0.6.0 and Pillow 13.0.0. The pinned dependency set requires Python 3.11 or newer. The SKILL file was statically checked for balanced syntax and reviewed against Cadence API documentation; no live Virtuoso runtime or real PDK schematic was available. Confirm the menu layout, visibility settings, CDF labels and cancellation on the intended Virtuoso installation.

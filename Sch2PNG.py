@@ -10,6 +10,7 @@ Press Enter to accept defaults. Defaults: W/L enabled, black I/O, padding 32, PN
 the same base name. Use --output for an SVG copy or --stdout for XML output.
 
 Use --show-wl true or --show-wl false to select W/L visibility.
+Instance number/name options retain visible labels using --instance-labels metadata.
 Fonts are loaded explicitly; use --font-file /path/to/font.ttf to override detection.
 This is the background renderer for the Sch2PNG menu in Virtuoso.
 Transistor labels are vertical W-over-L fractions with no units displayed.
@@ -188,6 +189,24 @@ def crop_to_drawing(root, padding):
     except ImportError as exc:
         raise RuntimeError('Install dependencies: python3 -m pip install resvg-py pillow') from exc
     x, y, width, height = view_box(root)
+    right, bottom = x + width, y + height
+    # Generated labels can be completely outside the old viewport after
+    # collision avoidance. Include their known extents before the first
+    # raster probe; an edge-touch test cannot discover invisible content.
+    root_matrix = parse_transform(root.get('transform', ''))
+    for label in root:
+        if 'transistor_wl' not in label.get('class', '').split():
+            continue
+        bounds = tuple(map(float, label.get('data-bounds', '').split()))
+        if len(bounds) != 4 or not all(map(math.isfinite, bounds)):
+            raise ValueError('Invalid generated W/L label bounds')
+        corners = [transform_point(root_matrix, px, py)
+                   for px in (bounds[0], bounds[2]) for py in (bounds[1], bounds[3])]
+        x = min(x, min(p[0] for p in corners) - 2)
+        y = min(y, min(p[1] for p in corners) - 2)
+        right = max(right, max(p[0] for p in corners) + 2)
+        bottom = max(bottom, max(p[1] for p in corners) + 2)
+    width, height = right - x, bottom - y
     probe = temporary_viewport(root)
     add_style(probe, 'background:none;background-color:transparent')
     # If a stroke or label reaches the page edge, measure again on a larger
@@ -224,57 +243,186 @@ def crop_to_drawing(root, padding):
 
 
 
-def transistor_labels(root):
-    """Pair W and L from the same Cadence annotation column and device row.
+NUMBER = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
+IDENTITY = (1., 0., 0., 1., 0., 0.)
 
-    Ignore capacitor w: annotations: only MOS w= / l= are accepted. Require
-    a unique nearby L at the same x/anchor/transform; never guess a dimension.
+
+def matrix_multiply(left, right):
+    """Compose SVG affine matrices: the right matrix acts first."""
+    a, b, c, d, e, f = left
+    g, h, i, j, k, l = right
+    result = (a*g + c*h, b*g + d*h, a*i + c*j, b*i + d*j,
+              a*k + c*l + e, b*k + d*l + f)
+    if not all(map(math.isfinite, result)):
+        raise ValueError('SVG transform exceeds the supported numeric range')
+    return result
+
+
+def transform_point(matrix, x, y):
+    a, b, c, d, e, f = matrix
+    result = (a*x + c*y + e, b*x + d*y + f)
+    if not all(map(math.isfinite, result)):
+        raise ValueError('SVG coordinates must be finite')
+    return result
+
+
+def parse_transform(value):
+    """Parse the SVG matrix/translate/scale/rotate/skew transform attribute."""
+    result, position = IDENTITY, 0
+    for match in re.finditer(r'([A-Za-z]+)\s*\(([^()]*)\)', value):
+        if value[position:match.start()].strip(' ,\t\r\n'):
+            raise ValueError(f'Invalid SVG transform: {value}')
+        name, arguments = match.groups()
+        if not re.fullmatch(rf'\s*{NUMBER}(?:[\s,]+{NUMBER})*\s*', arguments):
+            raise ValueError(f'Invalid SVG transform: {value}')
+        numbers = [float(number) for number in re.findall(NUMBER, arguments)]
+        if not all(map(math.isfinite, numbers)):
+            raise ValueError('SVG transform values must be finite')
+        if name == 'matrix' and len(numbers) == 6:
+            operation = tuple(numbers)
+        elif name == 'translate' and len(numbers) in (1, 2):
+            operation = (1., 0., 0., 1., numbers[0], numbers[1] if len(numbers) == 2 else 0.)
+        elif name == 'scale' and len(numbers) in (1, 2):
+            operation = (numbers[0], 0., 0., numbers[-1], 0., 0.)
+        elif name == 'rotate' and len(numbers) in (1, 3):
+            angle = math.radians(numbers[0] % 360)
+            c, s = math.cos(angle), math.sin(angle)
+            operation = (c, s, -s, c, 0., 0.)
+            if len(numbers) == 3:
+                cx, cy = numbers[1:]
+                operation = matrix_multiply((1., 0., 0., 1., cx, cy),
+                    matrix_multiply(operation, (1., 0., 0., 1., -cx, -cy)))
+        elif name in ('skewX', 'skewY') and len(numbers) == 1:
+            tangent = math.tan(math.radians(numbers[0] % 180))
+            operation = ((1., 0., tangent, 1., 0., 0.) if name == 'skewX'
+                         else (1., tangent, 0., 1., 0., 0.))
+        else:
+            raise ValueError(f'Unsupported SVG transform: {value}')
+        result = matrix_multiply(result, operation)
+        position = match.end()
+    if value[position:].strip(' ,\t\r\n'):
+        raise ValueError(f'Invalid SVG transform: {value}')
+    return result
+
+
+def annotation_contexts(root):
+    """Map each element to its parent and transform into root-local units."""
+    contexts = {}
+    def visit(parent, matrix):
+        for child in parent:
+            combined = matrix_multiply(matrix, parse_transform(child.get('transform', '')))
+            contexts[child] = (parent, combined)
+            visit(child, combined)
+    # Root transforms are inherited by generated root children too. Do not
+    # apply them a second time when moving a label into the root container.
+    visit(root, IDENTITY)
+    return contexts
+
+
+def effective_text_anchor(element, contexts):
+    """Resolve the small inherited SVG property used by W/L placement.
+
+    Inline text-anchor declarations override presentation attributes. This
+    intentionally does not attempt to evaluate stylesheets or CSS selectors.
     """
-    from decimal import Decimal
-    pattern = re.compile(r'^([wl])\s*=\s*([0-9.+eE-]+)\s*([numµμp]?)\s*(?:m)?$', re.I)
+    current = element
+    while current is not None:
+        value = current.get('text-anchor')
+        inline, important = None, False
+        for declaration in current.get('style', '').split(';'):
+            property_name, separator, candidate = declaration.partition(':')
+            if separator and property_name.strip().lower() == 'text-anchor':
+                candidate = candidate.strip()
+                is_important = bool(re.search(r'!\s*important\s*$', candidate, re.I))
+                if inline is None or is_important or not important:
+                    inline = re.sub(r'!\s*important\s*$', '', candidate, flags=re.I).strip()
+                    important = is_important
+        if inline is not None:
+            value = inline
+        if value is not None:
+            value = value.strip().lower()
+            if value in ('start', 'middle', 'end'):
+                return value
+            if value == 'initial':
+                return 'start'
+            if value not in ('inherit', 'unset'):
+                raise ValueError(f'Unsupported W/L text-anchor: {value!r}')
+        current = contexts.get(current, (None, None))[0]
+    return 'start'
+
+
+def transistor_labels(root):
+    """Build W/L fractions without discarding source coordinate transforms.
+
+    Only numeric MOS w=/l= annotations are supported. Pair within one parent
+    and annotation column; never combine dimensions from unrelated groups.
+    """
+    from decimal import Decimal, DecimalException, localcontext
+    pattern = re.compile(rf'^([wl])\s*=\s*({NUMBER})\s*([numµμp]?)\s*(?:m)?$', re.I)
     factors = {'': Decimal('1e6'), 'm': Decimal('1000'),
                'u': Decimal(1), 'µ': Decimal(1), 'μ': Decimal(1),
                'n': Decimal('0.001'), 'p': Decimal('0.000001')}
+    contexts = annotation_contexts(root)
     params = []
     for element in root.iter('{%s}text' % SVG):
-        if element.get('class') != 'annotate_drawing':
+        if 'annotate_drawing' not in element.get('class', '').split():
             continue
-        match = pattern.fullmatch(''.join(element.itertext()).strip())
-        if match:
-            axis, value, unit = match.groups()
-            microns = Decimal(value) * factors[unit.lower()]
-            if microns <= 0:
-                raise ValueError('Nonpositive MOS dimension in source')
-            params.append((element, axis.lower(), microns))
-    labels, used = [], set()
-    for width, axis, w in params:
+        annotation = ''.join(element.itertext()).strip()
+        if not re.match(r'^[wl]\s*=', annotation, re.I):
+            continue
+        match = pattern.fullmatch(annotation)
+        if not match:
+            raise ValueError(f'Unsupported or malformed MOS dimension: {annotation!r}. '
+                             'Use numeric W/L values or disable W/L fractions.')
+        axis, value, unit = match.groups()
+        if len(value) > 64:
+            raise ValueError('MOS dimension exceeds the supported numeric range')
+        try:
+            with localcontext() as context:
+                context.prec = 80
+                microns = Decimal(value) * factors[unit.lower()]
+        except DecimalException as exc:
+            raise ValueError(f'Invalid MOS dimension: {annotation!r}') from exc
+        if not microns.is_finite() or microns <= 0:
+            raise ValueError('MOS dimensions must be positive and finite')
+        # Bound fixed-point output before formatting, rather than attempting
+        # to allocate a label containing millions of zeros for hostile input.
+        if abs(microns.adjusted()) > 100:
+            raise ValueError('MOS dimension exceeds the supported numeric range')
+        try:
+            x, y = float(element.get('x', '0')), float(element.get('y', '0'))
+        except ValueError as exc:
+            raise ValueError('W/L annotations need numeric x/y positions') from exc
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ValueError('W/L annotation positions must be finite')
+        parent, matrix = contexts[element]
+        params.append((element, axis.lower(), microns, parent, matrix, x, y,
+                       effective_text_anchor(element, contexts)))
+    labels, used, placements = [], set(), []
+    for width, axis, w, parent, matrix, x, y, anchor in params:
         if axis != 'w':
             continue
-        candidates = [(length, l) for length, a, l in params
-                      if a == 'l'
-                      and all(width.get(k) == length.get(k)
-                              for k in ('x', 'text-anchor', 'transform'))
-                      and abs(float(width.get('y')) - float(length.get('y'))) <= 30]
+        candidates = [(length, l) for length, a, l, other_parent, other_matrix, lx, ly, other_anchor in params
+                      if a == 'l' and parent is other_parent and matrix == other_matrix
+                      and x == lx and anchor == other_anchor
+                      and abs(y - ly) <= 30]
         if len(candidates) != 1 or id(candidates[0][0]) in used:
             raise ValueError('Ambiguous W/L annotations; cannot label safely')
         length, l = candidates[0]
         used.add(id(length))
-        numerator, denominator = f'{w.normalize():f}', f'{l.normalize():f}'
+        # Avoid Decimal.normalize()'s ambient precision rounding.
+        def display(value):
+            text = format(value, 'f')
+            return text.rstrip('0').rstrip('.') if '.' in text else text
+        numerator, denominator = display(w), display(l)
         font_size = 24
-        fraction_width = max(len(numerator), len(denominator)) * font_size * 0.56 + 8
-        x, y = float(width.get('x')), float(width.get('y'))
-        direction = -1 if width.get('text-anchor') == 'end' else 1
+        fraction_width = max(len(numerator), len(denominator)) * font_size * 0.75 + 8
+        direction = {'start': 1, 'middle': 0, 'end': -1}[anchor]
         center = x + direction * (fraction_width / 2 + 3)
+        label_matrix = matrix_multiply(matrix, (1., 0., 0., 1., center, y))
         label = ET.Element('{%s}g' % SVG, {
-            'class': 'transistor_wl',
-            'data-width': numerator, 'data-length': denominator,
-            'data-box-width': str(fraction_width),
-            'data-x': str(center), 'data-y': str(y),
-            'transform': f'translate({center},{y})'})
-        ET.SubElement(label, '{%s}rect' % SVG, {
-            'x': str(-fraction_width / 2 - 2), 'y': '-31',
-            'width': str(fraction_width + 4), 'height': '62',
-            'style': 'fill:none;stroke:none'})
+            'class': 'transistor_wl', 'data-width': numerator, 'data-length': denominator,
+            'data-box-width': str(fraction_width)})
         for value, baseline in ((numerator, -8), (denominator, 25)):
             text = ET.SubElement(label, '{%s}text' % SVG, {
                 'x': '0', 'y': str(baseline), 'text-anchor': 'middle',
@@ -285,33 +433,77 @@ def transistor_labels(root):
             'x1': str(-fraction_width / 2), 'x2': str(fraction_width / 2),
             'y1': '0', 'y2': '0', 'style': 'stroke:#222222;stroke-width:1.8;fill:none'})
         labels.append(label)
-    if len(used) != sum(axis == 'l' for _, axis, _ in params):
+        placements.append((label, label_matrix, fraction_width))
+    if len(used) != sum(axis == 'l' for _, axis, *_ in params):
         raise ValueError('A transistor L has no matching W')
     if not labels:
-        # Hierarchical and passive schematics may contain no MOS parameters.
         print('No W/L annotations found. Exporting without fractions.', file=sys.stderr)
         return []
-    # Stagger labels facing one another in narrow gaps. Reserve conservative
-    # text boxes so a new dimension label cannot overlap another dimension.
+    # Move collisions in root coordinates while retaining rotation/scale.
     occupied = []
-    for label in sorted(labels, key=lambda e: (float(e.get('data-y')), float(e.get('data-x')))):
-        x, y = float(label.get('data-x')), float(label.get('data-y'))
-        width = float(label.get('data-box-width')) + 4
-        left = x - width / 2
-        while any(left < r + 6 and left + width + 6 > l and
-                  y - 31 < bottom + 4 and y + 31 > top
-                  for l, top, r, bottom in occupied):
-            y -= 68
-        label.set('transform', f'translate({x:g},{y:g})')
-        occupied.append((left, y - 31, left + width, y + 31))
+    for label, matrix, width in sorted(placements, key=lambda entry: (entry[1][5], entry[1][4])):
+        corners = [transform_point(matrix, x, y)
+                   for x in (-width / 2 - 4, width / 2 + 4) for y in (-36, 34)]
+        left, right = min(p[0] for p in corners), max(p[0] for p in corners)
+        top, bottom = min(p[1] for p in corners), max(p[1] for p in corners)
+        offset = 0.
+        for _ in range(len(occupied) + 1):
+            conflicts = [bounds for bounds in occupied
+                         if left < bounds[2] + 6 and right + 6 > bounds[0]
+                         and top + offset < bounds[3] + 4 and bottom + offset + 4 > bounds[1]]
+            if not conflicts:
+                break
+            offset = min(bounds[1] for bounds in conflicts) - bottom - 8
+        shifted = (*matrix[:5], matrix[5] + offset)
+        label.set('transform', 'matrix(' + ' '.join(f'{v:.12g}' for v in shifted) + ')')
+        label.set('data-x', f'{shifted[4]:.12g}')
+        label.set('data-y', f'{shifted[5]:.12g}')
+        bounds = (left, top + offset, right, bottom + offset)
+        label.set('data-bounds', ' '.join(f'{v:.12g}' for v in bounds))
+        occupied.append(bounds)
     return labels
 
 
-def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True):
-    if thickness <= 0 or padding < 0:
+def read_instance_labels(path):
+    """Read explicit Virtuoso instance identities; never infer them from spelling.
+
+    Each UTF-8 TSV record is ``number<TAB>M0`` or ``name<TAB>nmos4``.
+    A blank file represents a schematic with no instances.
+    """
+    labels = {'number': set(), 'name': set()}
+    for line_number, line in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), 1):
+        parts = line.split('\t')
+        if (len(parts) != 2 or parts[0] not in labels or not parts[1].strip()
+                or any(ord(char) < 32 or ord(char) == 127 for char in parts[1])):
+            raise ValueError(
+                f'Invalid instance label record on line {line_number}: '
+                'expected number<TAB>label or name<TAB>label')
+        labels[parts[0]].add(parts[1].strip())
+    return labels
+
+
+def is_instance_annotation(classes):
+    """Restrict optional labels to Cadence annotation/instance drawing layers."""
+    return bool(classes & {'device_annotate', 'instance_label', 'instance_name',
+                           'instance_drawing'}) or any(
+        re.fullmatch(r'annotate_drawing\d*', name) for name in classes)
+
+
+def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
+          *, show_instance_number=False, show_instance_name=False, instance_labels=None):
+    if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
     if not re.fullmatch(r'#[0-9a-fA-F]{6}', io_color):
         raise ValueError('I/O colour must be a six-digit hex colour, e.g. #0066A6')
+    if (show_instance_number or show_instance_name) and instance_labels is None:
+        raise ValueError('Instance labels need --instance-labels metadata from Virtuoso '
+                         'or a TSV file listing number/name values.')
+    identities = instance_labels or {'number': set(), 'name': set()}
+    selected_labels = set()
+    if show_instance_number:
+        selected_labels.update(identities['number'])
+    if show_instance_name:
+        selected_labels.update(identities['name'])
     tree = ET.parse(source)
     root = tree.getroot()
     if root.tag != '{%s}svg' % SVG:
@@ -324,9 +516,10 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True):
             if tag in GEOMETRY:
                 keep = bool(classes & KEEP_GEOMETRY)
             elif tag == 'text':
-                keep = bool(classes & KEEP_TEXT) or (
-                    'text_drawing' in classes and
-                    bool(RATIO.fullmatch(''.join(element.itertext()).strip())))
+                content = ''.join(element.itertext()).strip()
+                keep = (bool(classes & KEEP_TEXT)
+                        or (is_instance_annotation(classes) and content in selected_labels)
+                        or ('text_drawing' in classes and bool(RATIO.fullmatch(content))))
             else:
                 continue
             if not keep:
@@ -365,6 +558,7 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True):
 DEFAULTS = {
     'png_width': 4400, 'line_width': 3.5, 'padding': 32,
     'io_color': '#000000', 'show_wl': 'true',
+    'show_instance_number': 'false', 'show_instance_name': 'false',
 }
 
 
@@ -409,6 +603,16 @@ def interactive_options(args):
     if args.show_wl is None:
         args.show_wl = ask('Show transistor W/L fractions? (y/n)', 'y', yes_no,
                            hint='Enter y or n.')
+    if args.show_instance_number is None:
+        args.show_instance_number = ask('Include instance numbers (M0/I3)? (y/n)', 'n', yes_no,
+                                        hint='Enter y or n.')
+    if args.show_instance_name is None:
+        args.show_instance_name = ask('Include cell/model names (nmos4)? (y/n)', 'n', yes_no,
+                                      hint='Enter y or n.')
+    if (args.show_instance_number == 'true' or args.show_instance_name == 'true') and args.instance_labels is None:
+        args.instance_labels = ask('Instance labels TSV file', convert=prompt_path,
+                                   valid=lambda p: p.is_file(),
+                                   hint='Enter an existing TSV with number/name and label columns.')
     if args.line_width is None:
         args.line_width = ask('Wire thickness (SVG units)', DEFAULTS['line_width'], float,
                               lambda v: math.isfinite(v) and v > 0,
@@ -442,8 +646,8 @@ def interactive_options(args):
     return args
 
 
-def save_png(path, data):
-    """Only publish a complete image. Keep a previous export on write failure."""
+def save_atomic(path, data):
+    """Publish complete bytes while preserving the destination on write failure."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.Sch2PNG-', delete=False) as fp:
         stage = Path(fp.name)
@@ -453,6 +657,14 @@ def save_png(path, data):
             os.replace(stage, path)
         finally:
             stage.unlink(missing_ok=True)
+
+
+def save_png(path, data):
+    save_atomic(path, data)
+
+
+def save_svg(path, tree):
+    save_atomic(path, ET.tostring(tree.getroot(), encoding='utf-8', xml_declaration=True))
 
 
 def main(argv=None):
@@ -470,6 +682,12 @@ def main(argv=None):
                         help='Optional .ttf/.otf/.ttc font file; otherwise detect an installed font')
     parser.add_argument('--show-wl', choices=('true', 'false'),
                         help='Show transistor W/L fractions (default: true)')
+    parser.add_argument('--show-instance-number', choices=('true', 'false'),
+                        help='Retain instance identifiers such as M0/I3 (default: false)')
+    parser.add_argument('--show-instance-name', choices=('true', 'false'),
+                        help='Retain cell/model names such as nmos4 (default: false)')
+    parser.add_argument('--instance-labels', type=Path,
+                        help='UTF-8 TSV: number<TAB>M0 or name<TAB>nmos4; required for instance labels')
     parser.add_argument('--stdout', action='store_true',
                         help='Write SVG to stdout instead of default PNG export')
     parser.add_argument('--extension-mode', choices=('true', 'false'), default='false',
@@ -488,7 +706,7 @@ def main(argv=None):
     for name, value in DEFAULTS.items():
         if getattr(args, name) is None:
             setattr(args, name, value)
-    for name in ('input', 'output', 'png'):
+    for name in ('input', 'output', 'png', 'instance_labels'):
         if getattr(args, name) is not None:
             setattr(args, name, getattr(args, name).expanduser())
     if args.output is None and args.png is None and not args.stdout and args.extension_mode != 'true':
@@ -501,23 +719,28 @@ def main(argv=None):
         parser.error('--line-width must be a positive finite number')
     if not math.isfinite(args.padding) or args.padding < 0:
         parser.error('--padding must be a nonnegative finite number')
-    paths = [p.resolve() for p in (args.input, args.output, args.png) if p]
+    if (args.show_instance_number == 'true' or args.show_instance_name == 'true') and args.instance_labels is None:
+        parser.error('--instance-labels is required when including instance numbers or names')
+    paths = [p.resolve() for p in (args.input, args.output, args.png, args.instance_labels) if p]
     if len(paths) != len(set(paths)):
-        parser.error('Input, SVG output and PNG output must have different paths')
+        parser.error('Input, instance metadata, SVG output and PNG output must have different paths')
     global FONT_REQUEST
     FONT_REQUEST = str(args.font_file.expanduser()) if args.font_file else None
     try:
+        identities = read_instance_labels(args.instance_labels) if args.instance_labels else None
         font_path, family = resolve_font(FONT_REQUEST)
         print(f'Font: {family} ({font_path})', file=sys.stderr)
         tree = clean(args.input, args.line_width, args.padding, args.io_color,
-                     show_wl=args.show_wl == 'true')
+                     show_wl=args.show_wl == 'true',
+                     show_instance_number=args.show_instance_number == 'true',
+                     show_instance_name=args.show_instance_name == 'true',
+                     instance_labels=identities)
         if args.png:
             data = render(tree.getroot(), background='#ffffff', width=args.png_width)
             save_png(args.png, data)
             print(f'Saved PNG: {args.png.resolve()}', file=sys.stderr)
         if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            tree.write(args.output, encoding='utf-8', xml_declaration=True)
+            save_svg(args.output, tree)
             print(f'Saved SVG: {args.output.resolve()}', file=sys.stderr)
         elif args.stdout or args.extension_mode == 'true':
             tree.write(sys.stdout.buffer, encoding='utf-8', xml_declaration=True)

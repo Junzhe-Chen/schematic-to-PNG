@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="500" height="500">
+  <line class="wire_drawing" x1="50" y1="200" x2="400" y2="200" stroke="black"/>
+  <text class="annotate_drawing" x="100" y="100">w=1u</text>
+  <text class="annotate_drawing" x="100" y="120">l=0.5u</text>
+  <text class="annotate_drawing" x="110" y="100">w=2u</text>
+  <text class="annotate_drawing" x="110" y="120">l=0.5u</text>
+  <text class="annotate_drawing" x="120" y="100">w=3u</text>
+  <text class="annotate_drawing" x="120" y="120">l=0.5u</text>
+</svg>

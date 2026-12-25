@@ -1,6 +1,6 @@
 ; Sch2PNG for the Virtuoso Schematic Editor
 ; Keep Sch2PNG.py beside this file. Load this file once in .cdsinit.
-; CIW commands: Sch2PNG()  Sch2PNGSettings()  Sch2PNGExportSVG()
+; CIW commands: Sch2PNG()  Sch2PNGSettings()  Sch2PNGExportSVG()  Sch2PNGCancel()
 ; Output: Sch2PNGGetOutputDir()  Sch2PNGSetOutputDir("figures")  Sch2PNGExportTo()
 ; No bindkeys, standard menu files or third-party triggers are replaced.
 
@@ -10,6 +10,8 @@ Sch2PNGScript = pcreReplace(pcreCompile("[^/]+$")
 
 unless(boundp('Sch2PNGPython) Sch2PNGPython = "python3")
 unless(boundp('Sch2PNGOutputDir) Sch2PNGOutputDir = "")
+unless(boundp('Sch2PNGOutputName) Sch2PNGOutputName = "")
+unless(boundp('Sch2PNGFontFile) Sch2PNGFontFile = "")
 unless(boundp('Sch2PNGOptions)
   Sch2PNGOptions = makeTable('Sch2PNGOptions nil)
   Sch2PNGOptions['pixels] = 4400
@@ -18,9 +20,23 @@ unless(boundp('Sch2PNGOptions)
   Sch2PNGOptions['color] = "#000000"
   Sch2PNGOptions['fractions] = t
 )
-unless(boundp('Sch2PNGJobs)
-  Sch2PNGJobs = makeTable('Sch2PNGJobs nil)
-  Sch2PNGBusy = makeTable('Sch2PNGBusy nil)
+unless(boundp('Sch2PNGJobs) Sch2PNGJobs = makeTable('Sch2PNGJobs nil))
+unless(boundp('Sch2PNGBusy) Sch2PNGBusy = makeTable('Sch2PNGBusy nil))
+unless(boundp('Sch2PNGJobInputs) Sch2PNGJobInputs = makeTable('Sch2PNGJobInputs nil))
+unless(boundp('Sch2PNGJobDirs) Sch2PNGJobDirs = makeTable('Sch2PNGJobDirs nil))
+unless(boundp('Sch2PNGJobLabels) Sch2PNGJobLabels = makeTable('Sch2PNGJobLabels nil))
+unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled nil))
+
+; Rebuild changed UI definitions on reload. Existing editor windows may still
+; display their old menu; opening a fresh schematic tab installs the new menu.
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 2
+  when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
+    when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
+    hiFormDelete(Sch2PNGConfigForm)
+  )
+  Sch2PNGConfigForm = nil
+  Sch2PNGMainMenu = nil
+  Sch2PNGUIRevision = 2
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -44,38 +60,166 @@ procedure(Sch2PNGLog(_cid data)
   printf("%s" data)
 )
 
+procedure(Sch2PNGRemoveFile(path)
+  when(stringp(path) && isFile(path) errset(deleteFile(path) t))
+)
+
+procedure(Sch2PNGRemoveJobDir(path)
+  when(stringp(path) && isDir(path) errset(deleteDir(path) t))
+)
+
 procedure(Sch2PNGFinished(cid status)
-  let((png)
+  let((png cancelled)
     png = Sch2PNGJobs[cid]
     when(png
+      cancelled = Sch2PNGCancelled[cid]
+      Sch2PNGRemoveFile(Sch2PNGJobInputs[cid])
+      Sch2PNGRemoveFile(Sch2PNGJobLabels[cid])
+      Sch2PNGRemoveJobDir(Sch2PNGJobDirs[cid])
+      Sch2PNGJobDirs[cid] = nil
+      Sch2PNGJobInputs[cid] = nil
+      Sch2PNGJobLabels[cid] = nil
+      Sch2PNGCancelled[cid] = nil
       Sch2PNGJobs[cid] = nil
       Sch2PNGBusy[png] = nil
-      if(status == 0 && isFile(png) then
-        Sch2PNGMessage(strcat("Saved PNG\n" png))
-      else
-        Sch2PNGMessage(strcat("PNG export failed. The source SVG was saved.\n"
-          "See the CIW for details. Check the Python executable in Settings.\n" png) t)
+      cond(
+        (cancelled Sch2PNGMessage(strcat("PNG export cancelled. The source SVG was saved.\n" png)))
+        (status == 0 && isFile(png) Sch2PNGMessage(strcat("Saved PNG\n" png)))
+        (t Sch2PNGMessage(strcat("PNG export failed. The source SVG was saved.\n"
+          "See the CIW for details. Check the Python executable in Settings.\n" png) t))
       )
     )
   )
 )
 
-procedure(Sch2PNGStart(svg png)
+; Keep the busy flag until the process really exits. This prevents a cancelled
+; job from racing a replacement export and writing over its result.
+procedure(Sch2PNGCancel()
+  let((count result)
+    count = 0
+    foreach(cid Sch2PNGJobs
+      when(Sch2PNGJobs[cid] && !Sch2PNGCancelled[cid]
+        Sch2PNGCancelled[cid] = t
+        result = errset(ipcKillProcess(cid) t)
+        cond(
+          (result && car(result) count = count + 1)
+          (result
+            ; Already expired: allow the normal pending callback to report it.
+            Sch2PNGCancelled[cid] = nil)
+          (t
+            Sch2PNGCancelled[cid] = nil
+            printf("Sch2PNG: Could not cancel %s. See the CIW error.\n" Sch2PNGJobs[cid]))
+        )
+      )
+    )
+    printf("Sch2PNG: Requested cancellation of %d export(s).\n" count)
+    count
+  )
+)
+
+procedure(Sch2PNGStart(svg png labels jobDir)
   let((cmd cid)
-    cmd = strcat(
+    ; exec makes the IPC child the renderer itself, so cancellation stops it.
+    cmd = strcat("exec "
       Sch2PNGQuote(Sch2PNGPython) " " Sch2PNGQuote(Sch2PNGScript)
       " " Sch2PNGQuote(svg) " --png " Sch2PNGQuote(png)
       sprintf(nil " --png-width %d --padding %d --line-width %g"
         Sch2PNGOptions['pixels] Sch2PNGOptions['margin] Sch2PNGOptions['stroke])
       " --io-color " Sch2PNGQuote(Sch2PNGOptions['color])
       " --show-wl " if(Sch2PNGOptions['fractions] then "true" else "false")
+      " --show-instance-number " if(Sch2PNGOptions['instanceNumber] then "true" else "false")
+      " --show-instance-name " if(Sch2PNGOptions['instanceName] then "true" else "false")
+      " --instance-labels " Sch2PNGQuote(labels)
+    )
+    when(Sch2PNGFontFile != ""
+      cmd = strcat(cmd " --font-file " Sch2PNGQuote(simplifyFilename(Sch2PNGFontFile)))
     )
     cid = ipcBeginProcess(cmd "" 'Sch2PNGLog 'Sch2PNGLog 'Sch2PNGFinished)
     unless(cid error("Sch2PNG: Could not start the Python renderer.\n"))
     Sch2PNGJobs[cid] = png
+    Sch2PNGJobInputs[cid] = svg
+    Sch2PNGJobLabels[cid] = labels
+    Sch2PNGJobDirs[cid] = jobDir
     Sch2PNGBusy[png] = t
     printf("Sch2PNG: Rendering %s\n" png)
     cid
+  )
+)
+
+; Database metadata distinguishes the identifier (M0/I3) from cell/model text.
+; TSV is deliberately simple; control characters cannot form extra records.
+procedure(Sch2PNGLabelRecord(port role value)
+  when(stringp(value) && value != ""
+    when(pcreMatchp("[\t\r\n]" value)
+      error("Sch2PNG: Instance label contains a tab or newline: %L\n" value)
+    )
+    fprintf(port "%s\t%s\n" role value)
+  )
+)
+
+procedure(Sch2PNGWriteLabels(cv path)
+  let((port cdfResult cdf)
+    port = outfile(path)
+    unless(port error("Sch2PNG: Cannot write instance metadata: %s\n" path))
+    unwindProtect(
+      foreach(inst cv~>instances
+        when(Sch2PNGOptions['instanceNumber]
+          Sch2PNGLabelRecord(port "number" inst~>name)
+        )
+        when(Sch2PNGOptions['instanceName]
+          Sch2PNGLabelRecord(port "name" inst~>cellName)
+          cdfResult = errset(cdfGetInstCDF(inst) nil)
+          cdf = if(cdfResult then car(cdfResult) else nil)
+          when(cdf && cdf->model
+            Sch2PNGLabelRecord(port "name" cdf->model->value)
+          )
+        )
+      )
+      close(port)
+    )
+    path
+  )
+)
+
+; Use a private snapshot as renderer input. Publish the public raw SVG through
+; a separate temporary file on the same filesystem, preserving the last export on failure.
+; These commands target the Linux host running Virtuoso; every path is quoted.
+procedure(Sch2PNGPublishSVG(source target)
+  let((stage status)
+    stage = strcat(source ".publish")
+    unwindProtect(
+      progn(
+        status = system(strcat("cp -- " Sch2PNGQuote(source) " " Sch2PNGQuote(stage)
+          " && mv -f -- " Sch2PNGQuote(stage) " " Sch2PNGQuote(target)))
+        unless(status == 0 && isFile(target)
+          error("Sch2PNG: Could not publish source SVG to %s.\n" target)
+        )
+      )
+      Sch2PNGRemoveFile(stage)
+    )
+    target
+  )
+)
+
+procedure(Sch2PNGPathPart(value)
+  stringp(value) && value != "" && value != "." && value != ".." &&
+    !pcreMatchp("[/\\\\[:cntrl:]]" value) && !pcreMatchp("^\\s*$" value)
+)
+
+; Accept an optional extension pasted into the filename field. The same stem
+; names both the raw SVG and rendered PNG; paths are set in Output folder.
+procedure(Sch2PNGOutputStem(value)
+  unless(stringp(value) error("Sch2PNG: Expected an output filename string.\n"))
+  if(value == "" then
+    ""
+  else
+    let((stem)
+      stem = pcreReplace(pcreCompile("(?i)\\.(svg|png)$") value "" 1)
+      unless(Sch2PNGPathPart(stem)
+        error("Sch2PNG: Use a filename without directory separators or control characters.\n")
+      )
+      stem
+    )
   )
 )
 
@@ -138,48 +282,75 @@ procedure(Sch2PNGBrowseFolder()
 )
 
 procedure(Sch2PNGRun(win makePNG folder)
-  let((cv cellName dir base svg png ok)
+  let((cv dir base svg png jobDir privateSVG labels ok cid)
     unless(win error("Sch2PNG: Activate a schematic window first.\n"))
     cv = geGetWindowCellView(win)
     unless(cv && cv~>cellViewType == "schematic"
       error("Sch2PNG: The current window must display a schematic.\n")
     )
-    cellName = cv~>cellName
-    unless(stringp(cellName) && cellName != "" && !pcreMatchp("/" cellName)
-      error("Sch2PNG: Invalid filename for cell %L.\n" cellName)
+    unless(Sch2PNGPathPart(cv~>libName) && Sch2PNGPathPart(cv~>cellName) &&
+           Sch2PNGPathPart(cv~>viewName)
+      error("Sch2PNG: Invalid library, cell or view name for an output path.\n")
     )
     dir = Sch2PNGGetOutputDir(folder)
+    base = Sch2PNGOutputStem(Sch2PNGOutputName)
+    if(base == "" then
+      dir = strcat(dir "/" cv~>libName "/" cv~>cellName)
+      base = cv~>viewName
+    )
     when(isFile(dir) error("Sch2PNG: Expected a folder, found a file at %s.\n" dir))
-    base = strcat(dir if(pcreMatchp("/$" dir) then "" else "/") cellName)
+    base = strcat(dir "/" base)
     svg = strcat(base ".svg")
     png = strcat(base ".png")
+    when(isDir(svg) || isDir(png)
+      error("Sch2PNG: An output filename is already a directory. Choose another name.\n")
+    )
     when(Sch2PNGBusy[png]
-      error("Sch2PNG: An export is already reading %s. Try again when it finishes.\n" svg)
+      error("Sch2PNG: An export is already writing %s. Wait or choose Cancel Running Exports.\n" png)
     )
     when(makePNG && !isFile(Sch2PNGScript)
       error("Sch2PNG: Cannot find the renderer %s. Keep both files together.\n" Sch2PNGScript)
     )
     unless(isDir(dir) createDirHier(dir))
     unless(isDir(dir) error("Sch2PNG: Cannot create %s.\n" dir))
-    ok = schExportSVG(
-      ?windowId        win
-      ?path            svg
-      ?background      "white"
-      ?foreground      "black"
-      ?color           'hiBiColor
-      ?grid            'none
-      ?drawBBox        nil
-      ?honorVisibility t
+    ; Reserve the directory before writing files. A concurrent reservation
+    ; cannot overwrite another job; the user can retry if creation fails.
+    jobDir = makeTempFileName(strcat(dir "/.Sch2PNG-"))
+    unless(createDir(jobDir) error("Sch2PNG: Cannot reserve job directory %s.\n" jobDir))
+    privateSVG = strcat(jobDir "/source.svg")
+    unwindProtect(
+      progn(
+        ok = schExportSVG(
+          ?windowId        win
+          ?path            privateSVG
+          ?background      "white"
+          ?foreground      "black"
+          ?color           'hiBiColor
+          ?grid            'none
+          ?drawBBox        nil
+          ?honorVisibility t
+        )
+        unless(ok && isFile(privateSVG) && fileLength(privateSVG) > 0
+          error("Sch2PNG: SVG export failed for %s.\n" svg)
+        )
+        Sch2PNGPublishSVG(privateSVG svg)
+        printf("Sch2PNG: Exported %s/%s/%s to %s\n"
+          cv~>libName cv~>cellName cv~>viewName svg)
+        if(makePNG then
+          labels = strcat(jobDir "/labels.tsv")
+          Sch2PNGWriteLabels(cv labels)
+          cid = Sch2PNGStart(privateSVG png labels jobDir)
+        else
+          Sch2PNGMessage(strcat("Saved SVG\n" svg))
+        )
+      )
+      unless(cid
+        Sch2PNGRemoveFile(privateSVG)
+        Sch2PNGRemoveFile(labels)
+        Sch2PNGRemoveJobDir(jobDir)
+      )
     )
-    unless(ok && isFile(svg) error("Sch2PNG: SVG export failed for %s.\n" svg))
-    printf("Sch2PNG: Exported %s/%s/%s to %s\n"
-      cv~>libName cellName cv~>viewName svg)
-    if(makePNG then
-      Sch2PNGStart(svg png)
-    else
-      Sch2PNGMessage(strcat("Saved SVG\n" svg))
-      svg
-    )
+    if(makePNG then cid else svg)
   )
 )
 
@@ -214,13 +385,16 @@ procedure(Sch2PNGExportTo(@optional (folder nil) (win hiGetCurrentWindow()))
 ; The form edits session preferences only. Export always samples the window
 ; at the time of the menu action, even when several editor tabs are open.
 procedure(Sch2PNGApplySettings()
-  let((f)
+  let((f stemResult)
     f = Sch2PNGConfigForm
+    stemResult = errset(Sch2PNGOutputStem(f->outputName->value) t)
     if(f->pixels->value && f->pixels->value > 0 &&
        f->margin->value && f->margin->value >= 0 &&
        f->stroke->value && f->stroke->value > 0 &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->pinColor->value) &&
        f->pythonExe->value != "" &&
+       stemResult &&
+       (f->fontFile->value == "" || isFile(simplifyFilename(f->fontFile->value))) &&
        errset(Sch2PNGSetOutputDir(f->outputFolder->value) t) then
       hiSetCallbackStatus(f t)
       Sch2PNGOptions['pixels] = f->pixels->value
@@ -228,13 +402,19 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['stroke] = f->stroke->value
       Sch2PNGOptions['color] = f->pinColor->value
       Sch2PNGOptions['fractions] = f->fractions->value
+      Sch2PNGOptions['instanceNumber] = f->instanceNumber->value
+      Sch2PNGOptions['instanceName] = f->instanceName->value
+      Sch2PNGOutputName = car(stemResult)
+      f->outputName->value = Sch2PNGOutputName
+      Sch2PNGFontFile = f->fontFile->value
       Sch2PNGPython = f->pythonExe->value
       printf("Sch2PNG: Settings saved for this session.\n")
       t
     else
       hiSetCallbackStatus(f nil)
       Sch2PNGMessage(strcat("Choose a folder or leave it blank for the project default.\n"
-        "Check the widths, padding, I/O colour (#RRGGBB) and Python executable.\n"
+        "Use a base filename without directory separators; blank uses library/cell/view.\n"
+        "Check widths, padding, I/O colour, Python executable and optional font file.\n"
         "See the CIW for folder errors.") t)
       nil
     )
@@ -243,8 +423,8 @@ procedure(Sch2PNGApplySettings()
 
 procedure(Sch2PNGSettings()
   unless(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
-    hiCreateAppForm(
-      ?name 'Sch2PNGConfigForm
+    Sch2PNGConfigForm = hiCreateAppForm(
+      ?name gensym("Sch2PNGConfig")
       ?formTitle "Sch2PNG Settings"
       ?buttonLayout 'OKCancel
       ?callback "Sch2PNGApplySettings()"
@@ -255,17 +435,27 @@ procedure(Sch2PNGSettings()
                        ?callback "Sch2PNGBrowseFolder()")
         hiCreateButton(?name 'resetFolder ?buttonText "Use Project Default"
                        ?callback "Sch2PNGConfigForm->outputFolder->value = \"\"")
+        hiCreateStringField(?name 'outputName ?prompt "Output filename (blank = auto)" ?value "")
         hiCreateIntField(?name 'pixels ?prompt "PNG width (pixels)" ?value 4400)
         hiCreateIntField(?name 'margin ?prompt "Padding (SVG units)" ?value 32)
         hiCreateFloatField(?name 'stroke ?prompt "Line width (SVG units)" ?value 3.5)
         hiCreateStringField(?name 'pinColor ?prompt "I/O colour (#RRGGBB)" ?value "#000000")
-        hiCreateBooleanButton(?name 'fractions ?buttonText "Show transistor W/L fractions" ?value t)
+        hiCreateBooleanButton(?name 'fractions ?buttonText "Include W/L" ?value t)
+        hiCreateBooleanButton(?name 'instanceNumber ?buttonText "Include instance number (M0/I3)" ?value nil)
+        hiCreateBooleanButton(?name 'instanceName ?buttonText "Include instance name (cell/model)" ?value nil)
+        hiCreateStringField(?name 'fontFile ?prompt "Font file (blank = automatic)" ?value "")
+        hiCreateButton(?name 'cancelJobs ?buttonText "Cancel Running Exports"
+                       ?callback "Sch2PNGCancel()")
         hiCreateStringField(?name 'pythonExe ?prompt "Python executable" ?value "python3")
       )
     )
   )
   unless(hiIsFormDisplayed(Sch2PNGConfigForm)
     Sch2PNGConfigForm->outputFolder->value = Sch2PNGOutputDir
+    Sch2PNGConfigForm->outputName->value = Sch2PNGOutputName
+    Sch2PNGConfigForm->fontFile->value = Sch2PNGFontFile
+    Sch2PNGConfigForm->instanceNumber->value = Sch2PNGOptions['instanceNumber]
+    Sch2PNGConfigForm->instanceName->value = Sch2PNGOptions['instanceName]
     Sch2PNGConfigForm->pixels->value = Sch2PNGOptions['pixels]
     Sch2PNGConfigForm->margin->value = Sch2PNGOptions['margin]
     Sch2PNGConfigForm->stroke->value = Sch2PNGOptions['stroke]
@@ -279,7 +469,7 @@ procedure(Sch2PNGSettings()
 ; Let the Design Editor merge our pulldown with the other menu triggers.
 procedure(Sch2PNGMenuTrigger(_args)
   unless(boundp('Sch2PNGMainMenu) && Sch2PNGMainMenu
-    hiCreatePulldownMenu('Sch2PNGMainMenu "Sch2PNG"
+    Sch2PNGMainMenu = hiCreatePulldownMenu(gensym("Sch2PNGMenu") "Sch2PNG"
       list(
         hiCreateMenuItem(?name 'Sch2PNGDoPNG ?itemText "Export PNG"
                          ?callback "Sch2PNG()")
@@ -287,6 +477,8 @@ procedure(Sch2PNGMenuTrigger(_args)
                          ?callback "Sch2PNGExportTo()")
         hiCreateMenuItem(?name 'Sch2PNGDoSVG ?itemText "Export SVG Only"
                          ?callback "Sch2PNGExportSVG()")
+        hiCreateMenuItem(?name 'Sch2PNGCancelJobs ?itemText "Cancel Running Exports"
+                         ?callback "Sch2PNGCancel()")
         hiCreateMenuItem(?name 'Sch2PNGPrefs ?itemText "Settings..."
                          ?callback "Sch2PNGSettings()")
       )

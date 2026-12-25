@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="500" height="500">
+  <line class="wire_drawing" x1="100" y1="100" x2="400" y2="100" stroke="black"/>
+  <text class="pin_label" x="100" y="80" font-size="24">IN</text>
+  <text class="pin_label" x="400" y="80" font-size="24" text-anchor="end">OUT</text>
+  <text class="annotate_drawing" x="100" y="120">w: 10u</text>
+</svg>

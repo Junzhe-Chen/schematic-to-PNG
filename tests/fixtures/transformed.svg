@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" width="600" height="600">
+  <g transform="translate(100,200)">
+    <g transform="rotate(90)">
+      <line class="wire_drawing" x1="-20" y1="0" x2="100" y2="0" stroke="black"/>
+      <text class="annotate_drawing" x="10" y="20" transform="translate(30,40)">w=1u</text>
+      <text class="annotate_drawing" x="10" y="40" transform="translate(30,40)">l=0.5u</text>
+    </g>
+  </g>
+</svg>
