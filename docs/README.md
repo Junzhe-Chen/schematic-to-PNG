@@ -35,21 +35,31 @@ hiSetBindKey("Schematics" "Ctrl Shift <Key>E" "Sch2PNG()")
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| **Include W/L** | Replace supported numeric transistor dimensions with vertical W-over-L fractions. Values are converted to micrometres; unit suffixes are omitted. | On |
+| **Include W/L** | Replace numeric `w=`/`w:` and `l=`/`l:` pairs with vertical W-over-L fractions in micrometres. | On |
+| **Include fingers** | Retain visible `nf`, `nfin`, `finger` or `fingers` annotations, using either `:` or `=`. | Off |
+| **Include multiplier** | Retain visible `m`, `mult`, `multiplier`, `totalM` and `simM` annotations. | Off |
+| **Ignore commented/disabled instances** | Exclude instances with `nlAction="ignore"` using an independent temporary copy of the schematic. | Off |
 | **Include instance number (M0/I3)** | Retain visible instance identifiers from the schematic database. | Off |
 | **Include instance name (cell/model)** | Retain visible cell names and the CDF `model` parameter, when available. | Off |
 | **Output filename** | Custom basename for the SVG and PNG; blank selects automatic library/cell/view paths. | Blank |
 | **PNG width** | Output width in pixels; height follows the drawing's aspect ratio. | 4,400 |
 | **Padding** | Margin around visible content, in SVG units. | 32 |
 | **Line width** | Drawing stroke width in SVG units. | 3.5 |
-| **I/O colour** | Six-digit hex colour for I/O arrows and labels. | `#000000` |
+| **Instance port colour** | Six-digit hex colour for instance pin markers and labels. | `#000000` |
+| **I/O port colour** | Separate six-digit hex colour for top-level I/O arrows and their labels. | `#000000` |
 | **Font file** | Explicit font path, or blank for automatic discovery. | Blank |
 
-Instance number means an identifier such as `M0`, not multiplicity such as `m=4`. W/L fractions do not multiply width by multiplicity. The two instance checkboxes are independent, and wire/pin labels remain visible regardless of them.
+Instance number means an identifier such as `M0`, not multiplicity such as `m=4`. Finger and multiplier labels are retained verbatim; they do not change the numerical W/L values. Both count checkboxes can be enabled together. The two instance checkboxes are independent, and wire/pin labels remain visible regardless of them.
 
-These options retain labels already present in the SVG. Make hidden labels visible in Virtuoso before exporting. Cell/model identification uses database values and exact text matches on annotation layers; custom PDK label formats or differently named model parameters may need adaptation. W/L expressions and ambiguous pairs produce a clear error; disable **Include W/L** to export without fractions. A schematic with no MOS dimensions exports normally.
+These options retain labels already present in the SVG. Make hidden labels visible in Virtuoso before exporting. Cell/model identification uses database values and exact text matches on annotation layers; custom PDK label formats or differently named model parameters may need adaptation. Rotated annotations and first-tspan offsets are supported. Unsupported W/L expressions and genuinely ambiguous pairs produce a diagnostic with the offending width and position; disable **Include W/L** to export without fractions. A schematic with no MOS dimensions exports normally.
 
-The label and drawing settings affect the PNG and Python's cleaned SVG output. The SVG saved by the Virtuoso menu remains the original Cadence export with current visibility, no grid and no selection boxes. **Export SVG Only** needs neither Python nor its dependencies.
+The label and drawing settings affect the PNG and Python's cleaned SVG output. The SVG saved by the Virtuoso menu is the Cadence export with current visibility, no grid and no selection boxes; when disabled-instance filtering is enabled, it reflects the filtered copy. **Export SVG Only** needs neither Python nor its dependencies.
+
+## Ignoring commented or disabled instances
+
+Enable **Ignore commented/disabled instances** for devices marked with the schematic instance property `nlAction="ignore"` (Cadence's Ignore Instances action). If any match, Sch2PNG makes an independent temporary cell in the same library, removes those instances from the copy, exports it, then closes and deletes the temporary cell. The original schematic is not edited or saved. Connected wires are retained.
+
+The source library must be writable when a filtered copy is needed. This option does not infer status from a "DUMMY SOURCE" text heading, and does not apply ADE-only/configuration exclusions or simulator-specific `nlIgnore` rules. A flat SVG does not retain these database properties, so filtering must happen during a new Cadence export. Python verifies the filtering marker supplied by SKILL instead of guessing which drawing elements are disabled.
 
 ## Output folders and filenames
 
@@ -99,6 +109,11 @@ Sch2PNGPython = "/absolute/path/to/python3"
 Sch2PNGOptions['fractions] = t
 Sch2PNGOptions['instanceNumber] = t
 Sch2PNGOptions['instanceName] = nil
+Sch2PNGOptions['fingers] = nil
+Sch2PNGOptions['multiplier] = nil
+Sch2PNGOptions['ignoreDisabled] = nil
+Sch2PNGOptions['instanceColor] = "#000000"
+Sch2PNGOptions['color] = "#000000" ; top-level I/O colour
 Sch2PNGOutputName = "" ; automatic naming; or a custom base name
 Sch2PNGFontFile = ""   ; automatic font; or an absolute font path
 ```
@@ -120,6 +135,10 @@ python3 Sch2PNG.py input.svg --output cleaned.svg --png output.png
 python3 Sch2PNG.py input.svg --png output.png --show-wl false \
   --png-width 2200 --line-width 2.5 --padding 24 --io-color '#0066A6'
 
+# Retain finger/multiplier labels and colour ports independently.
+python3 Sch2PNG.py input.svg --png output.png --show-fingers true \
+  --show-multiplier true --instance-port-color '#0066A6' --io-color '#A60040'
+
 # Select a font explicitly.
 python3 Sch2PNG.py input.svg --png output.png --font-file /path/to/font.ttf
 
@@ -139,7 +158,7 @@ python3 Sch2PNG.py input.svg --png output.png \
   --show-instance-number true --show-instance-name true
 ```
 
-Both instance flags default to `false`. Metadata is matched against existing annotation text; it does not create missing labels.
+The two instance flags, finger labels and multiplier labels default to `false`. `--ignore-disabled true` requires metadata from a filtered Cadence export; it cannot filter a standalone SVG without database status. Metadata is matched against existing annotation text; it does not create missing labels.
 
 ## Troubleshooting
 
@@ -149,7 +168,8 @@ Both instance flags default to `false`. Metadata is matched against existing ann
 | SVG in an unexpected place | Check the output root and custom filename. Automatic paths now include library, cell and view. |
 | SVG succeeds, PNG fails | Read the CIW log; check the Python executable, dependencies and adjacent `Sch2PNG.py`. The Python field accepts an executable path/name without arguments. |
 | Missing instance text | Enable its checkbox and its visibility in Virtuoso. Check whether the displayed text exactly matches the database identifier, cell name or CDF model value. |
-| Unsupported or ambiguous W/L | Use numeric dimensions, inspect the source annotations, or disable W/L. |
+| Unsupported or ambiguous W/L | Both `:` and `=` annotations are accepted. Read the reported width, position and candidate count; use numeric dimensions or disable W/L for unsupported expressions. |
+| Disabled-source filtering fails | Use `nlAction="ignore"` on the instances and ensure the source library is writable. Check the CIW for temporary-copy or cleanup errors. ADE-only exclusions are not read. |
 | Text cannot render | Install DejaVu Sans, place `DejaVuSans.ttf` beside the script or select a valid font file. |
 | Export stays busy | Use **Cancel Running Exports** and wait for the exit callback. Check the CIW for cancellation errors. |
 | PNG appears unchanged after failure | Failed renders keep the last successful PNG. Check the completion message and CIW rather than assuming the file is new. |

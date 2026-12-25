@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-100 -60 700 500">
+  <!-- Synthetic port, PDK count and model annotations. -->
+  <polygon id="io-end-arrow" class="annotate_drawing9" points="20,-5 30,-5 35,0 30,5 20,5"/>
+  <text id="io-end-label" class="pin_label" x="0" y="0" text-anchor="end" font-size="12">IN</text>
+  <polygon id="io-start-arrow" class="annotate_drawing9" points="210,45 220,45 225,50 220,55 210,55"/>
+  <text id="io-start-label" class="pin_label" x="100" y="50" text-anchor="start" font-size="12">long_output_name</text>
+  <g transform="translate(300 100) rotate(90)">
+    <polygon id="io-rotated-arrow" class="annotate_drawing9" points="20,-5 30,-5 35,0 30,5 20,5"/>
+    <text id="io-rotated-label" class="pin_label" x="0" y="0" text-anchor="end" font-size="12">ROT</text>
+  </g>
+  <rect id="instance-pin" class="pin_drawing" x="193" y="297" width="6" height="6" fill="black"/>
+  <text id="instance-label" class="pin_label" x="180" y="300" text-anchor="end" font-size="12">gate</text>
+  <line id="wire" class="wire_drawing" x1="196" y1="300" x2="250" y2="300" style="stroke:#000000;fill:none"/>
+  <circle id="junction" class="wire_drawing" cx="250" cy="300" r="3" fill="black"/>
+  <text id="wire-label" class="wire_label" x="220" y="285" font-size="12" style="fill:#135713;stroke:none">net</text>
+  <text id="finger-colon" class="annotate_drawing" x="450" y="100" font-size="12">fingers:1</text>
+  <text id="finger-equal" class="annotate_drawing" x="450" y="120" font-size="12">nf=2</text>
+  <text id="multiplier-m" class="annotate_drawing" x="450" y="160" font-size="12">m=4</text>
+  <text id="multiplier-total" class="annotate_drawing" x="450" y="180" font-size="12">totalM:8</text>
+  <text id="multiplier-sim" class="annotate_drawing" x="450" y="200" font-size="12">simM=8</text>
+  <text id="unrelated" class="annotate_drawing" x="450" y="230" font-size="12">preSetOption:Preset1</text>
+  <text id="model" class="device_label" x="450" y="260" font-size="12">example_model</text>
+</svg>

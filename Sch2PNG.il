@@ -19,7 +19,12 @@ unless(boundp('Sch2PNGOptions)
   Sch2PNGOptions['stroke] = 3.5
   Sch2PNGOptions['color] = "#000000"
   Sch2PNGOptions['fractions] = t
+  Sch2PNGOptions['fingers] = nil
+  Sch2PNGOptions['multiplier] = nil
+  Sch2PNGOptions['ignoreDisabled] = nil
 )
+; Migrate an existing session without overwriting its I/O colour preference.
+unless(Sch2PNGOptions['instanceColor] Sch2PNGOptions['instanceColor] = "#000000")
 unless(boundp('Sch2PNGJobs) Sch2PNGJobs = makeTable('Sch2PNGJobs nil))
 unless(boundp('Sch2PNGBusy) Sch2PNGBusy = makeTable('Sch2PNGBusy nil))
 unless(boundp('Sch2PNGJobInputs) Sch2PNGJobInputs = makeTable('Sch2PNGJobInputs nil))
@@ -29,7 +34,7 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 3
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 4
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
     ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
@@ -40,7 +45,7 @@ unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 3
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 3
+  Sch2PNGUIRevision = 4
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -90,7 +95,7 @@ procedure(Sch2PNGFinished(cid status)
         (cancelled Sch2PNGMessage(strcat("PNG export cancelled. The source SVG was saved.\n" png)))
         (status == 0 && isFile(png) Sch2PNGMessage(strcat("Saved PNG\n" png)))
         (t Sch2PNGMessage(strcat("PNG export failed. The source SVG was saved.\n"
-          "See the CIW for details. Check the Python executable in Settings.\n" png) t))
+          "See the specific renderer error above in the CIW.\n" png) t))
       )
     )
   )
@@ -130,7 +135,11 @@ procedure(Sch2PNGStart(svg png labels jobDir)
       sprintf(nil " --png-width %d --padding %d --line-width %g"
         Sch2PNGOptions['pixels] Sch2PNGOptions['margin] Sch2PNGOptions['stroke])
       " --io-color " Sch2PNGQuote(Sch2PNGOptions['color])
+      " --instance-port-color " Sch2PNGQuote(Sch2PNGOptions['instanceColor])
       " --show-wl " if(Sch2PNGOptions['fractions] then "true" else "false")
+      " --show-fingers " if(Sch2PNGOptions['fingers] then "true" else "false")
+      " --show-multiplier " if(Sch2PNGOptions['multiplier] then "true" else "false")
+      " --ignore-disabled " if(Sch2PNGOptions['ignoreDisabled] then "true" else "false")
       " --show-instance-number " if(Sch2PNGOptions['instanceNumber] then "true" else "false")
       " --show-instance-name " if(Sch2PNGOptions['instanceName] then "true" else "false")
       " --instance-labels " Sch2PNGQuote(labels)
@@ -166,22 +175,130 @@ procedure(Sch2PNGWriteLabels(cv path)
     port = outfile(path)
     unless(port error("Sch2PNG: Cannot write instance metadata: %s\n" path))
     unwindProtect(
-      foreach(inst cv~>instances
-        when(Sch2PNGOptions['instanceNumber]
-          Sch2PNGLabelRecord(port "number" inst~>name)
+      progn(
+        ; This marker certifies that the Cadence database was checked and
+        ; explicit nlAction=ignore instances were removed from the snapshot.
+        when(Sch2PNGOptions['ignoreDisabled]
+          fprintf(port "filtered\tnlAction=ignore\n")
         )
-        when(Sch2PNGOptions['instanceName]
-          Sch2PNGLabelRecord(port "name" inst~>cellName)
-          cdfResult = errset(cdfGetInstCDF(inst) nil)
-          cdf = if(cdfResult then car(cdfResult) else nil)
-          when(cdf && cdf->model
-            Sch2PNGLabelRecord(port "name" cdf->model->value)
+        foreach(inst cv~>instances
+          when(Sch2PNGOptions['instanceNumber]
+            Sch2PNGLabelRecord(port "number" inst~>name)
+          )
+          when(Sch2PNGOptions['instanceName]
+            Sch2PNGLabelRecord(port "name" inst~>cellName)
+            cdfResult = errset(cdfGetInstCDF(inst) nil)
+            cdf = if(cdfResult then car(cdfResult) else nil)
+            when(cdf && cdf->model
+              Sch2PNGLabelRecord(port "name" cdf->model->value)
+            )
           )
         )
       )
       close(port)
     )
     path
+  )
+)
+
+procedure(Sch2PNGIsDisabled(inst)
+  inst~>nlAction == "ignore"
+)
+
+procedure(Sch2PNGExportSVGWindow(win path)
+  schExportSVG(
+    ?windowId        win
+    ?path            path
+    ?background      "white"
+    ?foreground      "black"
+    ?color           'hiBiColor
+    ?grid            'none
+    ?drawBBox        nil
+    ?honorVisibility t
+  )
+)
+
+; A new window on the original view would still share its database. Make a
+; genuinely separate temporary cell before deleting anything. Only the copy
+; is edited/saved; connected wires are deliberately preserved.
+procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
+  let((lib cell view copyCV copyWin copied owned ok count leaf cellObj)
+    if(Sch2PNGOptions['ignoreDisabled] &&
+       exists(inst cv~>instances Sch2PNGIsDisabled(inst)) then
+      lib = cv~>libName
+      view = cv~>viewName
+      leaf = pcreReplace(pcreCompile(".*/") jobDir "" 1)
+      cell = strcat("Sch2PNG_export_"
+        pcreReplace(pcreCompile("[^A-Za-z0-9_]") leaf "_" 0))
+      when(ddGetObj(lib cell)
+        error("Sch2PNG: Temporary cell %s/%s already exists. Retry the export.\n" lib cell)
+      )
+      unwindProtect(
+        progn(
+          ; The seventh argument is overwrite=nil. Never replace an existing cell.
+          copyCV = dbCopyCellView(cv lib cell view nil nil nil)
+          unless(copyCV && copyCV != cv && copyCV~>libName == lib &&
+                 copyCV~>cellName == cell && copyCV~>viewName == view
+            copyCV = nil
+            error("Sch2PNG: Cannot create a separate export copy. The source library must be writable.\n")
+          )
+          owned = t
+          count = 0
+          foreach(inst copyCV~>instances
+            when(Sch2PNGIsDisabled(inst)
+              unless(dbDeleteObject(inst)
+                error("Sch2PNG: Could not remove a disabled instance from the export copy.\n")
+              )
+              count = count + 1
+            )
+          )
+          unless(count > 0 && !exists(inst copyCV~>instances Sch2PNGIsDisabled(inst))
+            error("Sch2PNG: Could not verify disabled-instance removal in the export copy.\n")
+          )
+          when(labels Sch2PNGWriteLabels(copyCV labels))
+          unless(dbSave(copyCV)
+            error("Sch2PNG: Cannot save the temporary export copy.\n")
+          )
+          unless(dbClose(copyCV)
+            error("Sch2PNG: Cannot close the temporary export copy before displaying it.\n")
+          )
+          copyCV = nil
+          copyWin = hiCreateWindow(list(0:0 800:800) "none" "Sch2PNG Export")
+          unless(copyWin error("Sch2PNG: Cannot open a temporary export window.\n"))
+          copyWin->neverCurrentWindow = t
+          deOpenCellView(lib cell view "schematic" copyWin "r")
+          copied = geGetWindowCellView(copyWin)
+          unless(copied && copied != cv && copied~>libName == lib &&
+                 copied~>cellName == cell && copied~>viewName == view
+            error("Sch2PNG: The temporary window did not open the independent export copy.\n")
+          )
+          when(copied~>bBox hiZoomIn(copyWin copied~>bBox))
+          ok = Sch2PNGExportSVGWindow(copyWin path)
+          printf("Sch2PNG: Omitted %d instance(s) with nlAction=ignore; wires retained.\n" count)
+        )
+        progn(
+          when(copyWin errset(hiCloseWindow(copyWin) t))
+          when(copyCV errset(dbClose(copyCV) t))
+          when(owned
+            if(exists(openCV dbGetOpenCellViews()
+                 openCV~>libName == lib && openCV~>cellName == cell) then
+              printf("Sch2PNG: Temporary cell %s/%s is still open; close it before removing it.\n" lib cell)
+            else
+              cellObj = ddGetObj(lib cell)
+              when(cellObj
+                unless(car(errset(ddDeleteObj(cellObj) t))
+                  printf("Sch2PNG: Could not remove temporary cell %s/%s.\n" lib cell)
+                )
+              )
+            )
+          )
+        )
+      )
+    else
+      ok = Sch2PNGExportSVGWindow(win path)
+      when(labels Sch2PNGWriteLabels(cv labels))
+    )
+    ok
   )
 )
 
@@ -324,16 +441,8 @@ procedure(Sch2PNGRun(win makePNG folder)
     privateSVG = strcat(jobDir "/source.svg")
     unwindProtect(
       progn(
-        ok = schExportSVG(
-          ?windowId        win
-          ?path            privateSVG
-          ?background      "white"
-          ?foreground      "black"
-          ?color           'hiBiColor
-          ?grid            'none
-          ?drawBBox        nil
-          ?honorVisibility t
-        )
+        when(makePNG labels = strcat(jobDir "/labels.tsv"))
+        ok = Sch2PNGExportSnapshot(win cv privateSVG labels jobDir)
         unless(ok && isFile(privateSVG) && fileLength(privateSVG) > 0
           error("Sch2PNG: SVG export failed for %s.\n" svg)
         )
@@ -341,8 +450,6 @@ procedure(Sch2PNGRun(win makePNG folder)
         printf("Sch2PNG: Exported %s/%s/%s to %s\n"
           cv~>libName cv~>cellName cv~>viewName svg)
         if(makePNG then
-          labels = strcat(jobDir "/labels.tsv")
-          Sch2PNGWriteLabels(cv labels)
           cid = Sch2PNGStart(privateSVG png labels jobDir)
         else
           Sch2PNGMessage(strcat("Saved SVG\n" svg))
@@ -396,6 +503,7 @@ procedure(Sch2PNGApplySettings()
        f->margin->value && f->margin->value >= 0 &&
        f->stroke->value && f->stroke->value > 0 &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->pinColor->value) &&
+       pcreMatchp("^#[0-9a-fA-F]{6}$" f->instanceColor->value) &&
        f->pythonExe->value != "" &&
        stemResult &&
        (f->fontFile->value == "" || isFile(simplifyFilename(f->fontFile->value))) &&
@@ -405,7 +513,11 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['margin] = f->margin->value
       Sch2PNGOptions['stroke] = f->stroke->value
       Sch2PNGOptions['color] = f->pinColor->value
+      Sch2PNGOptions['instanceColor] = f->instanceColor->value
       Sch2PNGOptions['fractions] = f->fractions->value
+      Sch2PNGOptions['fingers] = f->fingers->value
+      Sch2PNGOptions['multiplier] = f->multiplier->value
+      Sch2PNGOptions['ignoreDisabled] = f->ignoreDisabled->value
       Sch2PNGOptions['instanceNumber] = f->instanceNumber->value
       Sch2PNGOptions['instanceName] = f->instanceName->value
       Sch2PNGOutputName = car(stemResult)
@@ -418,7 +530,7 @@ procedure(Sch2PNGApplySettings()
       hiSetCallbackStatus(f nil)
       Sch2PNGMessage(strcat("Choose a folder or leave it blank for the project default.\n"
         "Use a base filename without directory separators; blank uses library/cell/view.\n"
-        "Check widths, padding, I/O colour, Python executable and optional font file.\n"
+        "Check widths, padding, both port colours, Python executable and optional font file.\n"
         "See the CIW for folder errors.") t)
       nil
     )
@@ -443,8 +555,12 @@ procedure(Sch2PNGSettings()
         hiCreateIntField(?name 'pixels ?prompt "PNG width (pixels)" ?value 4400)
         hiCreateIntField(?name 'margin ?prompt "Padding (SVG units)" ?value 32)
         hiCreateFloatField(?name 'stroke ?prompt "Line width (SVG units)" ?value 3.5)
-        hiCreateStringField(?name 'pinColor ?prompt "I/O colour (#RRGGBB)" ?value "#000000")
+        hiCreateStringField(?name 'pinColor ?prompt "I/O port colour (#RRGGBB)" ?value "#000000")
+        hiCreateStringField(?name 'instanceColor ?prompt "Instance port colour (#RRGGBB)" ?value "#000000")
         hiCreateBooleanButton(?name 'fractions ?buttonText "Include W/L" ?value t)
+        hiCreateBooleanButton(?name 'fingers ?buttonText "Include finger count (nf)" ?value nil)
+        hiCreateBooleanButton(?name 'multiplier ?buttonText "Include multiplier (m)" ?value nil)
+        hiCreateBooleanButton(?name 'ignoreDisabled ?buttonText "Ignore commented/disabled instances" ?value nil)
         hiCreateBooleanButton(?name 'instanceNumber ?buttonText "Include instance number (M0/I3)" ?value nil)
         hiCreateBooleanButton(?name 'instanceName ?buttonText "Include instance name (cell/model)" ?value nil)
         hiCreateStringField(?name 'fontFile ?prompt "Font file (blank = automatic)" ?value "")
@@ -464,7 +580,11 @@ procedure(Sch2PNGSettings()
     Sch2PNGConfigForm->margin->value = Sch2PNGOptions['margin]
     Sch2PNGConfigForm->stroke->value = Sch2PNGOptions['stroke]
     Sch2PNGConfigForm->pinColor->value = Sch2PNGOptions['color]
+    Sch2PNGConfigForm->instanceColor->value = Sch2PNGOptions['instanceColor]
     Sch2PNGConfigForm->fractions->value = Sch2PNGOptions['fractions]
+    Sch2PNGConfigForm->fingers->value = Sch2PNGOptions['fingers]
+    Sch2PNGConfigForm->multiplier->value = Sch2PNGOptions['multiplier]
+    Sch2PNGConfigForm->ignoreDisabled->value = Sch2PNGOptions['ignoreDisabled]
     Sch2PNGConfigForm->pythonExe->value = Sch2PNGPython
     hiDisplayForm(Sch2PNGConfigForm)
   )
