@@ -160,7 +160,8 @@ class RasterTests(unittest.TestCase):
     def test_staggered_fraction_above_original_viewport_is_not_clipped(self):
         # Enlarged text still exercises collision displacement outside the
         # original viewport now that default fractions are more compact.
-        root = renderer.clean(FIXTURES / 'staggered.svg', padding=0, text_scale=2).getroot()
+        root = renderer.clean(FIXTURES / 'staggered.svg', padding=0, text_scale=2,
+                              optimize_positions=False).getroot()
         labels = [label for label in root if label.get('class') == 'transistor_wl']
         self.assertEqual(len(labels), 3)
         self.assertLess(min(float(label.get('data-y')) for label in labels), 0)

@@ -25,7 +25,7 @@ flowchart LR
 
 | Functions | Responsibility |
 | --- | --- |
-| `Sch2PNGSettings`, `Sch2PNGApplySettings` | Create and validate preferences for W/L, instance/finger/multiplier labels, text scale, annotation colour/bold/background, disabled-instance filtering, filename, folders, dimensions, separate instance-port/I/O-arrow/I/O-name colours, font and Python. A UI revision marker rebuilds older forms when reloading. New schematic tabs receive the updated menu. |
+| `Sch2PNGSettings`, `Sch2PNGApplySettings` | Create and validate preferences for W/L, instance/finger/multiplier labels, text scale, annotation colour/bold/background/placement, disabled-instance filtering, filename, folders, dimensions, separate instance-port/I/O-arrow/I/O-name colours, font and Python. A UI revision marker rebuilds older forms when reloading. New schematic tabs receive the updated menu. |
 | `Sch2PNGGetOutputDir`, `Sch2PNGOutputStem` | Resolve paths and normalise a custom filename. An optional `.png`/`.svg` suffix is removed. Blank selects `<library>-<cell>-<view>` directly in the output folder. |
 | `Sch2PNGRun` | Validate the active schematic, reserve a job directory, export `source.svg`, publish the original SVG, and start Python when requested. Startup failures clean up the private files. Disabled-instance filtering uses an independent temporary database copy and hidden export window; only that copy is edited. |
 | `Sch2PNGInstancePinBoxes`, `Sch2PNGRemoveDisabledWires` | Capture ignored instances' transformed master-pin locations before deletion, protect surviving component/I/O pins, and apply physical wire trimming only in the export copy. Attached labels on removed portions are deleted. |
@@ -54,7 +54,9 @@ Annotation colour is shared by W/L text and fraction bars, `nf=` and `m=`. Bold 
 
 I/O arrow geometry and I/O names have separate colour settings. Python defaults an omitted `io_label_color` to `io_color`; the SKILL form initialises its new name-colour preference from the existing arrow colour, then retains independent choices across reloads.
 
-The parser targets raw Cadence SVG conventions, not arbitrary SVG authoring features. The optional annotation matching is deliberately exact: a custom PDK's label text may need additional metadata or class support. Fraction collision avoidance considers other fractions, not all circuit geometry.
+With placement optimization enabled, Python measures the drawing with annotation elements excluded, then evaluates nearby positions using visible circuit coverage, label bounds, other annotation boxes and distance from the source position. It groups W/L with `nf=`/`m=` only when the original annotation column gives unambiguous ownership. For each group it compares the original arrangement with compact layouts below, left or right of the fraction; ambiguous labels are placed independently. Circuit geometry and ordinary labels remain fixed. The bounded, deterministic search reduces overlap without claiming a global optimum or a collision-free result in dense layouts. Disabling it retains the previous placement and fraction-only staggering.
+
+The parser targets raw Cadence SVG conventions, not arbitrary SVG authoring features. The optional annotation matching is deliberately exact: a custom PDK's label text may need additional metadata or class support.
 
 ## Fixes and validation
 

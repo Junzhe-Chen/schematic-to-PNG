@@ -99,7 +99,8 @@ class TextScaleRenderingTests(unittest.TestCase):
         original_origin = renderer.transform_point(original_contexts[old][1], ox, oy)
         for scale in (.25, 2., 4.):
             with self.subTest(scale=scale):
-                root = clean_text(content, show_fingers=True, text_scale=scale)
+                root = clean_text(content, show_fingers=True, text_scale=scale,
+                                  optimize_positions=False)
                 count = by_id(root)['count']
                 self.assertEqual(''.join(count.itertext()), 'nf=3')
                 contexts = renderer.annotation_contexts(root)

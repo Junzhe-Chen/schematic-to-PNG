@@ -157,8 +157,9 @@ class AnnotationRenderingTests(unittest.TestCase):
                          [ET.tostring(element) for element in fractions[1]])
 
     def test_bold_adds_visible_ink_to_each_annotation_and_keeps_baselines(self):
-        normal = clean(annotation_color=BLUE)
-        bold = clean(annotation_color=BLUE, bold_annotations=True)
+        # Hold placement fixed to isolate font-weight coverage from layout.
+        normal = clean(annotation_color=BLUE, optimize_positions=False)
+        bold = clean(annotation_color=BLUE, bold_annotations=True, optimize_positions=False)
         for key in ('transistor_wl', 'nf', 'm'):
             with self.subTest(annotation=key):
                 def select(root):

@@ -139,7 +139,8 @@ class UprightAnnotationTests(unittest.TestCase):
         for scale in (.25, 1.5, 4.):
             with self.subTest(scale=scale):
                 root = clean(original, show_wl=False, show_fingers=True, show_multiplier=True,
-                             text_scale=scale, annotation_color='#1255B0', bold_annotations=True)
+                             text_scale=scale, annotation_color='#1255B0', bold_annotations=True,
+                             optimize_positions=False)
                 ids, matrices = elements_by_id(root), world_matrices(root)
                 contexts = renderer.annotation_contexts(root)
                 for key, base_size in (('nf', 9.), ('m', 12.)):

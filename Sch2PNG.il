@@ -36,6 +36,11 @@ unless(boundp('Sch2PNGBackgroundInitialized)
   Sch2PNGOptions['annotationBackground] = t
   Sch2PNGBackgroundInitialized = t
 )
+; Default new sessions to optimized placement; keep a saved nil on reload.
+unless(boundp('Sch2PNGPlacementInitialized)
+  Sch2PNGOptions['optimizeAnnotations] = t
+  Sch2PNGPlacementInitialized = t
+)
 unless(boundp('Sch2PNGJobs) Sch2PNGJobs = makeTable('Sch2PNGJobs nil))
 unless(boundp('Sch2PNGBusy) Sch2PNGBusy = makeTable('Sch2PNGBusy nil))
 unless(boundp('Sch2PNGJobInputs) Sch2PNGJobInputs = makeTable('Sch2PNGJobInputs nil))
@@ -45,7 +50,7 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 7
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 8
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
     ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
@@ -56,7 +61,7 @@ unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 7
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 7
+  Sch2PNGUIRevision = 8
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -152,6 +157,7 @@ procedure(Sch2PNGStart(svg png labels jobDir)
       " --annotation-color " Sch2PNGQuote(Sch2PNGOptions['annotationColor])
       " --bold-annotations " if(Sch2PNGOptions['annotationBold] then "true" else "false")
       " --annotation-background " if(Sch2PNGOptions['annotationBackground] then "true" else "false")
+      " --optimize-annotations " if(Sch2PNGOptions['optimizeAnnotations] then "true" else "false")
       " --transparent-background " if(Sch2PNGOptions['transparentBackground] then "true" else "false")
       " --show-wl " if(Sch2PNGOptions['fractions] then "true" else "false")
       " --show-fingers " if(Sch2PNGOptions['fingers] then "true" else "false")
@@ -937,6 +943,7 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['annotationColor] = f->annotationColor->value
       Sch2PNGOptions['annotationBold] = f->annotationBold->value
       Sch2PNGOptions['annotationBackground] = f->annotationBackground->value
+      Sch2PNGOptions['optimizeAnnotations] = f->optimizeAnnotations->value
       Sch2PNGOptions['transparentBackground] = f->transparentBackground->value
       Sch2PNGOptions['fractions] = f->fractions->value
       Sch2PNGOptions['fingers] = f->fingers->value
@@ -983,6 +990,7 @@ procedure(Sch2PNGSettings()
         hiCreateStringField(?name 'annotationColor ?prompt "Annotation colour (#RRGGBB)" ?value "#222222")
         hiCreateBooleanButton(?name 'annotationBold ?buttonText "Bold annotations (W/L, nf, m)" ?value nil)
         hiCreateBooleanButton(?name 'annotationBackground ?buttonText "White W/L background" ?value t)
+        hiCreateBooleanButton(?name 'optimizeAnnotations ?buttonText "Optimize annotation placement" ?value t)
         hiCreateBooleanButton(?name 'transparentBackground ?buttonText "Transparent export background" ?value nil)
         hiCreateStringField(?name 'pinColor ?prompt "I/O port colour (#RRGGBB)" ?value "#000000")
         hiCreateStringField(?name 'ioLabelColor ?prompt "I/O name colour (#RRGGBB)" ?value "#000000")
@@ -1013,6 +1021,7 @@ procedure(Sch2PNGSettings()
     Sch2PNGConfigForm->annotationColor->value = Sch2PNGOptions['annotationColor]
     Sch2PNGConfigForm->annotationBold->value = Sch2PNGOptions['annotationBold]
     Sch2PNGConfigForm->annotationBackground->value = Sch2PNGOptions['annotationBackground]
+    Sch2PNGConfigForm->optimizeAnnotations->value = Sch2PNGOptions['optimizeAnnotations]
     Sch2PNGConfigForm->transparentBackground->value = Sch2PNGOptions['transparentBackground]
     Sch2PNGConfigForm->pinColor->value = Sch2PNGOptions['color]
     Sch2PNGConfigForm->ioLabelColor->value = Sch2PNGOptions['ioLabelColor]

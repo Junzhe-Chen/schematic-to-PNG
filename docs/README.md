@@ -49,6 +49,7 @@ hiSetBindKey("Schematics" "Ctrl Shift <Key>E" "Sch2PNG()")
 | **Annotation colour** | Shared six-digit hex colour for W/L text and dividing bars, `nf=` and `m=` labels. | `#222222` |
 | **Bold annotations (W/L, nf, m)** | Make W/L, finger-count and multiplier text heavier. | Off |
 | **White W/L background** | Add a small translucent white backdrop behind W/L fractions. | On |
+| **Optimize annotation placement** | Move W/L, `nf=` and `m=` labels locally to reduce overlap with wires, symbols, text and other annotations. | On |
 | **Transparent export background** | Export PNG/cleaned SVG with a transparent canvas. | Off |
 | **Instance port colour** | Six-digit hex colour for instance pin markers and labels. | `#000000` |
 | **I/O port colour** | Six-digit hex colour for top-level I/O arrows. | `#000000` |
@@ -60,6 +61,8 @@ Instance number means an identifier such as `M0`, not multiplicity such as `m=4`
 W/L always reads upright with width above length; `nf=` and `m=` remain horizontal even when the component is rotated or mirrored. Their source positions are transformed into the schematic's coordinates before drawing the upright text. Port, wire and instance labels keep their original orientation.
 
 W/L fractions use measured text widths and tight spacing around the dividing bar. **White W/L background** adds a small white backdrop at 88% opacity; clear the checkbox to remove it. **Annotation colour** and **Bold annotations** apply together to W/L, `nf=` and `m=`. Set **Text scale** to 80% for smaller labels or 125% for larger labels. Larger labels can overlap nearby circuit geometry.
+
+**Optimize annotation placement** measures the existing drawing and checks nearby label positions. When the source annotation column identifies a unique device, it keeps W/L with that device's `nf=` and `m=` labels and compares the original arrangement with compact layouts below, to the left or to the right of the fraction. Ambiguous labels remain separate. It favours less overlap while keeping annotations close to their source positions; circuit geometry and ordinary wire/port/instance labels stay fixed. The search is deterministic and limited to a local area, so very crowded schematics can still contain overlaps. Clear the checkbox to restore the previous placement, including fraction-only staggering.
 
 Enable **Transparent export background** for PNG alpha transparency. The W/L backdrop is independent: turn **White W/L background** off as well to remove its white patches. Wire ends, wire corners and fraction-bar ends are rounded.
 
@@ -131,6 +134,7 @@ Sch2PNGOptions['textScale] = 100.0 ; percentage, 25 through 400
 Sch2PNGOptions['annotationColor] = "#222222"
 Sch2PNGOptions['annotationBold] = nil
 Sch2PNGOptions['annotationBackground] = t ; nil removes the white W/L backdrop
+Sch2PNGOptions['optimizeAnnotations] = t ; nil restores previous label placement
 Sch2PNGOptions['transparentBackground] = nil ; t exports a transparent canvas
 Sch2PNGOptions['ignoreDisabled] = nil
 Sch2PNGOptions['instanceColor] = "#000000"
@@ -168,6 +172,9 @@ python3 Sch2PNG.py input.svg --png output.png --show-fingers true \
 
 # Keep upright W/L labels without a white backdrop.
 python3 Sch2PNG.py input.svg --png output.png --annotation-background false
+
+# Restore previous annotation placement instead of local overlap optimization.
+python3 Sch2PNG.py input.svg --png output.png --optimize-annotations false
 
 # Transparent canvas with no white W/L patches.
 python3 Sch2PNG.py input.svg --png transparent.png \

@@ -17,6 +17,8 @@ Transistor labels are upright vertical W-over-L fractions with no units displaye
 W/L, nf and m stay upright when components are rotated or mirrored.
 Values are converted to micrometres; instance multiplicity is not applied.
 Finger and total multiplier annotations become nf= and m= without changing W/L values.
+Annotations move locally to reduce overlap with the drawing and each other.
+Use --optimize-annotations false to retain the previous annotation placement.
 Use --text-scale 0.25..4 to resize labels (default: 1).
 W/L fractions have an optional white backdrop (--annotation-background false hides it).
 Use --transparent-background true for a transparent PNG/cleaned SVG.
@@ -594,7 +596,8 @@ def same_annotation_column(matrix, x, y, other_matrix, other_x, other_y):
 
 
 def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
-                      bold_annotations=False, annotation_background=True):
+                      bold_annotations=False, annotation_background=True,
+                      avoid_collisions=True, source_pairs=None):
     """Build upright W/L fractions at their transformed source positions.
 
     Accept Cadence's numeric w=/l= and w:/l: forms. Pair within one parent,
@@ -722,6 +725,8 @@ def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
                      f'stroke-width:{(1.6 if bold_annotations else 1.2) * text_scale:g};'
                      'stroke-linecap:round;fill:none'})
         labels.append(label)
+        if source_pairs is not None:
+            source_pairs[label] = (width, length)
         placements.append((label, label_matrix, fraction_width, local_top, local_bottom))
     if any(axis == 'l' and separator == '=' and id(element) not in used
            for element, axis, _, _, _, _, _, _, separator in params):
@@ -739,7 +744,7 @@ def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
         left, right = min(p[0] for p in corners), max(p[0] for p in corners)
         top, bottom = min(p[1] for p in corners), max(p[1] for p in corners)
         offset = 0.
-        for _ in range(len(occupied) + 1):
+        for _ in range(len(occupied) + 1 if avoid_collisions else 0):
             conflicts = [bounds for bounds in occupied
                          if left < bounds[2] + 6 and right + 6 > bounds[0]
                          and top + offset < bounds[3] + 4 and bottom + offset + 4 > bounds[1]]
@@ -945,12 +950,278 @@ def make_parameter_upright(root, element, contexts):
     element.set('transform', 'matrix(' + ' '.join(f'{v:.12g}' for v in upright) + ')')
 
 
+def group_device_annotations(pairs, parameters, contexts):
+    """Follow each original W-to-L column; never guess from nearest text alone."""
+    groups = {label: [] for label in pairs}
+    owners = {element: [] for element in parameters}
+    candidates = {}
+    for label, (width, length) in pairs.items():
+        parent, matrix = contexts[width]
+        x, y, anchor = annotation_text_origin(width, contexts)
+        inverse = inverse_matrix(matrix)
+        def column_position(element):
+            other_parent, other_matrix = contexts[element]
+            px, py, other_anchor = annotation_text_origin(element, contexts)
+            if (other_parent is not parent or other_anchor != anchor
+                    or not all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+                               for a, b in zip(matrix[:4], other_matrix[:4]))):
+                return None
+            px, py = transform_point(inverse, *transform_point(other_matrix, px, py))
+            return py - y if math.isclose(px, x, abs_tol=1e-6) else None
+        span = column_position(length)
+        if span is None or abs(span) < 1e-6:
+            continue
+        direction = 1 if span > 0 else -1
+        limit = abs(span) + max(4 * effective_font_size(width, contexts), 2 * abs(span))
+        for other_width, _ in pairs.values():
+            if other_width is width:
+                continue
+            distance = column_position(other_width)
+            if distance is not None and distance * direction > abs(span):
+                limit = min(limit, distance * direction)
+        roles = {'nf': [], 'm': []}
+        for element, content in parameters.items():
+            distance = column_position(element)
+            if distance is not None and abs(span) < distance * direction < limit - 1e-6:
+                roles['nf' if content.startswith('nf=') else 'm'].append(element)
+        candidates[label] = roles
+        for elements in roles.values():
+            if len(elements) == 1:
+                owners[elements[0]].append(label)
+    for label, roles in candidates.items():
+        for role in ('nf', 'm'):
+            elements = roles[role]
+            if len(elements) == 1 and len(owners[elements[0]]) == 1:
+                groups[label].append(elements[0])
+    return groups
+
+
+def move_annotation(element, dx, dy, contexts):
+    """Translate in drawing coordinates without moving a count's parent group."""
+    parent = contexts[element][0]
+    inverse = inverse_matrix(contexts.get(parent, (None, IDENTITY))[1])
+    px = inverse[0]*dx + inverse[2]*dy
+    py = inverse[1]*dx + inverse[3]*dy
+    a, b, c, d, e, f = parse_transform(element.get('transform', ''))
+    element.set('transform', 'matrix(' + ' '.join(f'{v:.12g}' for v in
+                (a, b, c, d, e + px, f + py)) + ')')
+    if element.get('class') == 'transistor_wl':
+        bounds = tuple(map(float, element.get('data-bounds').split()))
+        element.set('data-bounds', ' '.join(f'{v:.12g}' for v in
+                    (bounds[0] + dx, bounds[1] + dy, bounds[2] + dx, bounds[3] + dy)))
+        element.set('data-x', f'{float(element.get("data-x")) + dx:.12g}')
+        element.set('data-y', f'{float(element.get("data-y")) + dy:.12g}')
+
+
+def shifted_box(box, dx, dy):
+    return box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy
+
+
+def enclosing_box(boxes):
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def box_overlap(first, second, gap=0.):
+    return (max(0., min(first[2], second[2]) - max(first[0], second[0]) + gap)
+            * max(0., min(first[3], second[3]) - max(first[1], second[1]) + gap))
+
+
+def circuit_ink_map(root, annotations, bounds):
+    """Measure actual circuit ink once, then answer overlap queries in O(1)."""
+    from array import array
+    from PIL import Image, ImageFilter
+    x, y, right, bottom = bounds
+    scale = min(1., 2400 / max(right - x, bottom - y))
+    width = max(1, math.ceil((right - x) * scale))
+    height = max(1, math.ceil((bottom - y) * scale))
+    styles = {element: element.get('style') for element in annotations}
+    try:
+        for element in annotations:
+            add_style(element, 'display:none !important')
+        probe = temporary_viewport(root)
+        add_style(probe, 'background:none !important;background-color:transparent !important')
+        probe.set('viewBox', f'{x} {y} {width / scale} {height / scale}')
+        data = render(probe, width=width, height=height)
+    finally:
+        for element, style in styles.items():
+            if style is None:
+                element.attrib.pop('style', None)
+            else:
+                element.set('style', style)
+    with Image.open(io.BytesIO(data)) as image:
+        # One measurement pixel of clearance around text, strokes and symbols.
+        mask = image.convert('RGBA').getchannel('A').point([0]*8 + [1]*248)
+        pixels = mask.filter(ImageFilter.MaxFilter(3)).tobytes()
+    stride = width + 1
+    sums = array('I', [0]) * (stride * (height + 1))
+    for row in range(height):
+        running = 0
+        previous, current, start = row * stride, (row + 1) * stride, row * width
+        for col in range(width):
+            running += pixels[start + col]
+            sums[current + col + 1] = sums[previous + col + 1] + running
+    def overlap(box):
+        left = max(0, min(width, math.floor((box[0] - x) * scale)))
+        top = max(0, min(height, math.floor((box[1] - y) * scale)))
+        right = max(left, min(width, math.ceil((box[2] - x) * scale)))
+        bottom = max(top, min(height, math.ceil((box[3] - y) * scale)))
+        return (sums[bottom*stride + right] - sums[top*stride + right]
+                - sums[bottom*stride + left] + sums[top*stride + left]) / (scale * scale)
+    return overlap
+
+
+def annotation_blocks(labels, parameters, groups, bounds, text_scale):
+    """Keep device counts together; compare original, below and side layouts."""
+    blocks, assigned = [], set()
+    elements = [(label, *groups.get(label, [])) for label in labels]
+    assigned.update(element for members in elements for element in members)
+    elements.extend((element,) for element in parameters if element not in assigned)
+    gap = 3 * text_scale
+    for members in elements:
+        original = [bounds[element] for element in members]
+        variants = [([(0., 0.)] * len(members), original)]
+        if len(members) > 1:
+            fraction, counts = original[0], original[1:]
+            cx = (fraction[0] + fraction[2]) / 2
+            height = sum(b[3] - b[1] for b in counts) + gap * (len(counts) - 1)
+            for layout in ('below', 'right', 'left'):
+                top = fraction[3] + gap if layout == 'below' else (fraction[1] + fraction[3] - height) / 2
+                offsets, boxes = [(0., 0.)], [fraction]
+                for box in counts:
+                    if layout == 'below':
+                        left = cx - (box[2] - box[0]) / 2
+                    elif layout == 'right':
+                        left = fraction[2] + gap
+                    else:
+                        left = fraction[0] - gap - (box[2] - box[0])
+                    dx, dy = left - box[0], top - box[1]
+                    offsets.append((dx, dy))
+                    boxes.append(shifted_box(box, dx, dy))
+                    top += box[3] - box[1] + gap
+                variants.append((offsets, boxes))
+        variants = [dict(offsets=offsets, boxes=boxes, bounds=enclosing_box(boxes))
+                    for offsets, boxes in variants]
+        anchor = ((original[0][0] + original[0][2]) / 2,
+                  (original[0][1] + original[0][3]) / 2)
+        blocks.append(dict(elements=members, original=original, variants=variants,
+                           anchor=anchor, variant=0, offset=(0., 0.), boxes=original,
+                           bounds=enclosing_box(original)))
+    return blocks
+
+
+def optimize_annotation_positions(root, labels, parameters, groups, text_scale, bold):
+    """Reduce nearby circuit/text collisions without moving circuit contents.
+
+    Use the final font/style geometry, a raster ink map and two deterministic
+    coordinate-descent passes. Movement and ownership constraints keep labels
+    near their source device; dense layouts may still have unavoidable overlap.
+    """
+    annotations = list(labels) + list(parameters)
+    if not annotations:
+        return
+    contexts = annotation_contexts(root)
+    bounds = {label: tuple(map(float, label.get('data-bounds').split())) for label in labels}
+    bounds.update(zip(parameters, parameter_bounds(root, parameters, bold)))
+    blocks = annotation_blocks(labels, parameters, groups, bounds, text_scale)
+    radius, step, clearance = 120 * text_scale, 8 * text_scale, 2 * text_scale
+    x, y, width, height = view_box(root)
+    all_bounds = [(x, y, x + width, y + height)]
+    for block in blocks:
+        for variant in block['variants']:
+            box = variant['bounds']
+            all_bounds.append((box[0] - radius - 4, box[1] - radius - 4,
+                               box[2] + radius + 4, box[3] + radius + 4))
+        ax, ay = block['anchor']
+        block['extent'] = max(math.hypot(px - ax, py - ay)
+            for variant in block['variants'] for box in variant['boxes']
+            for px in (box[0], box[2]) for py in (box[1], box[3]))
+    ink = circuit_ink_map(root, annotations, enclosing_box(all_bounds))
+    grid = [(ix * step, iy * step) for iy in range(-15, 16) for ix in range(-15, 16)
+            if ix*ix + iy*iy <= 225]
+    grid.sort(key=lambda p: (p[0]*p[0] + p[1]*p[1], abs(p[1]), p[1], p[0]))
+    for block in blocks:
+        ax, ay = block['anchor']
+        block['neighbors'], block['ownership'] = [], []
+        for other in blocks:
+            if other is block:
+                continue
+            vx, vy = other['anchor'][0] - ax, other['anchor'][1] - ay
+            distance = math.hypot(vx, vy)
+            if distance <= 2*radius + block['extent'] + other['extent'] + clearance:
+                block['neighbors'].append(other)
+            if 1e-6 < distance <= 2*radius + 20*text_scale:
+                # Permit a small margin beyond the midpoint, not migration
+                # into the next device's annotation area.
+                block['ownership'].append((vx, vy, distance*distance / 2 + 10*text_scale*distance))
+
+    def admissible(block, dx, dy):
+        return (dx*dx + dy*dy <= radius*radius + 1e-6 and
+                all(dx*vx + dy*vy <= limit + 1e-6 for vx, vy, limit in block['ownership']))
+
+    def evaluate(block, variant_index, dx, dy):
+        variant = block['variants'][variant_index]
+        offsets = [(ox + dx, oy + dy) for ox, oy in variant['offsets']]
+        if any(ox*ox + oy*oy > (200*text_scale)**2 for ox, oy in offsets):
+            return math.inf, None, None
+        boxes = [shifted_box(box, dx, dy) for box in variant['boxes']]
+        outer = shifted_box(variant['bounds'], dx, dy)
+        covered = sum(ink(box) for box in boxes)
+        collisions = sum(box_overlap(box, other, clearance)
+                         for i, box in enumerate(boxes) for other in boxes[i + 1:])
+        for other in block['neighbors']:
+            if box_overlap(outer, other['bounds'], clearance):
+                collisions += sum(box_overlap(box, obstacle, clearance)
+                                  for box in boxes for obstacle in other['boxes'])
+        distance = sum(ox*ox + oy*oy for ox, oy in offsets) / len(offsets)
+        return covered + 2.5*collisions + .003*distance, boxes, outer
+
+    order = sorted(range(len(blocks)), key=lambda i: (
+        -sum(ink(box) for box in blocks[i]['boxes']), blocks[i]['anchor'][1],
+        blocks[i]['anchor'][0], i))
+    for pass_number in range(2):
+        for index in order if pass_number == 0 else reversed(order):
+            block = blocks[index]
+            dx, dy = block['offset']
+            best = (block['variant'], dx, dy)
+            best_score, best_boxes, best_outer = evaluate(block, *best)
+            candidates = [point for point in grid if admissible(block, *point)]
+            for variant_index in range(len(block['variants'])):
+                for dx, dy in candidates:
+                    score, boxes, outer = evaluate(block, variant_index, dx, dy)
+                    if score < best_score - 1e-9:
+                        best_score, best_boxes, best_outer = score, boxes, outer
+                        best = variant_index, dx, dy
+            # Refine the coarse winner while retaining the original candidate.
+            for fine_step in (4 * text_scale, 2 * text_scale, text_scale):
+                _, bx, by = best
+                for variant_index in range(len(block['variants'])):
+                    for ox in (-fine_step, 0., fine_step):
+                        for oy in (-fine_step, 0., fine_step):
+                            dx, dy = bx + ox, by + oy
+                            if admissible(block, dx, dy):
+                                score, boxes, outer = evaluate(block, variant_index, dx, dy)
+                                if score < best_score - 1e-9:
+                                    best_score, best_boxes, best_outer = score, boxes, outer
+                                    best = variant_index, dx, dy
+            block['variant'], dx, dy = best
+            block['offset'], block['boxes'], block['bounds'] = (dx, dy), best_boxes, best_outer
+    for index, block in enumerate(blocks):
+        dx, dy = block['offset']
+        for element, (ox, oy) in zip(block['elements'], block['variants'][block['variant']]['offsets']):
+            move_annotation(element, dx + ox, dy + oy, contexts)
+            element.set('data-placement-dx', f'{dx + ox:.12g}')
+            element.set('data-placement-dy', f'{dy + oy:.12g}')
+            element.set('data-annotation-group', str(index))
+
+
 def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
           *, show_instance_number=False, show_instance_name=False, instance_labels=None,
           show_fingers=False, show_multiplier=False, ignore_disabled=False,
           instance_port_color='#000000', text_scale=1.0,
           annotation_color='#222222', bold_annotations=False,
-          annotation_background=True, io_label_color=None, transparent_background=False):
+          annotation_background=True, io_label_color=None, transparent_background=False,
+          optimize_positions=True):
     if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
     if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
@@ -979,11 +1250,15 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
         raise ValueError('Input must be an SVG document')
     normalize_root_transform(root)
     io_labels = io_port_labels(root) if io_label_color != instance_port_color else set()
+    source_pairs = {}
     labels = transistor_labels(root, text_scale, annotation_color=annotation_color,
                                bold_annotations=bold_annotations,
-                               annotation_background=annotation_background) if show_wl else []
+                               annotation_background=annotation_background,
+                               avoid_collisions=not optimize_positions,
+                               source_pairs=source_pairs) if show_wl else []
     parameters = parameter_labels(root, show_fingers, show_multiplier)
     contexts = annotation_contexts(root)
+    groups = group_device_annotations(source_pairs, parameters, contexts) if optimize_positions else {}
     for parent in list(root.iter()):
         for element in list(parent):
             tag = element.tag.rsplit('}', 1)[-1]
@@ -1042,6 +1317,8 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
     root.set('preserveAspectRatio', 'xMidYMid meet')
     if transparent_background:
         add_style(root, 'background:none;background-color:transparent')
+    if optimize_positions:
+        optimize_annotation_positions(root, labels, parameters, groups, text_scale, bold_annotations)
     crop_to_drawing(root, padding, parameter_bounds(root, parameters, bold_annotations))
     return tree
 
@@ -1054,6 +1331,7 @@ DEFAULTS = {
     'instance_port_color': '#000000', 'text_scale': 1.0,
     'annotation_color': '#222222', 'bold_annotations': 'false',
     'annotation_background': 'true', 'transparent_background': 'false',
+    'optimize_annotations': 'true',
 }
 
 
@@ -1121,6 +1399,8 @@ def interactive_options(args):
         args.bold_annotations = ask('Bold annotations (W/L, nf, m)? (y/n)', 'n', yes_no)
     if args.annotation_background is None:
         args.annotation_background = ask('White W/L background? (y/n)', 'y', yes_no)
+    if args.optimize_annotations is None:
+        args.optimize_annotations = ask('Optimize annotation placement? (y/n)', 'y', yes_no)
     if args.transparent_background is None:
         args.transparent_background = ask('Transparent export background? (y/n)', 'n', yes_no)
     if args.instance_port_color is None:
@@ -1206,6 +1486,8 @@ def main(argv=None):
                         help='Embolden W/L, nf and m labels (default: false)')
     parser.add_argument('--annotation-background', choices=('true', 'false'),
                         help='White backdrop behind W/L fractions (default: true)')
+    parser.add_argument('--optimize-annotations', choices=('true', 'false'),
+                        help='Reduce overlap using nearby annotation placement (default: true)')
     parser.add_argument('--transparent-background', choices=('true', 'false'),
                         help='Transparent PNG/cleaned SVG canvas (default: false)')
     parser.add_argument('--padding', type=float, help='Crop margin (default: 32)')
@@ -1284,7 +1566,8 @@ def main(argv=None):
                      bold_annotations=args.bold_annotations == 'true',
                      annotation_background=args.annotation_background == 'true',
                      io_label_color=args.io_label_color,
-                     transparent_background=args.transparent_background == 'true')
+                     transparent_background=args.transparent_background == 'true',
+                     optimize_positions=args.optimize_annotations == 'true')
         if args.png:
             background = None if args.transparent_background == 'true' else '#ffffff'
             data = render(tree.getroot(), background=background, width=args.png_width)
