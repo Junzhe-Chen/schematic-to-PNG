@@ -2,50 +2,36 @@
 
 Turn Cadence Virtuoso schematics into clean, high-resolution PNGs for reports and presentations. Export from a SKILL menu, with Python handling rendering, cropping and annotation placement. Choose W/L, finger and multiplier labels, customise colours and text size, and export with a white or transparent background.
 
-Click an example to compare the original schematic and export. Click either image to open it at full size. The examples use custom annotation and I/O colours.
+Use **Show export** and **Show Virtuoso** to jump between aligned views in this README.
+
+[Amplifier](#amplifier-in-virtuoso) · [Current generator](#current-generator-in-virtuoso)
+
+### Amplifier in Virtuoso
+
+[**Show export →**](#amplifier-export)
+
+[![Amplifier in Virtuoso](docs/images/amplifier-before-aligned.svg)](#amplifier-export)
+
+### Amplifier export
+
+[**← Show Virtuoso**](#amplifier-in-virtuoso)
+
+[![Amplifier exported by Sch2PNG](docs/images/amplifier-after-aligned.svg)](#amplifier-in-virtuoso)
+
+### Current generator in Virtuoso
+
+[**Show export →**](#current-generator-export)
+
+[![Current generator in Virtuoso](docs/images/current-generator-before-aligned.svg)](#current-generator-export)
+
+### Current generator export
+
+[**← Show Virtuoso**](#current-generator-in-virtuoso)
+
+[![Current generator exported by Sch2PNG](docs/images/current-generator-after-aligned.svg)](#current-generator-in-virtuoso)
 
 <details>
-<summary><strong>Amplifier — before and after</strong></summary>
-
-<table>
-  <tr>
-    <th width="50%" align="center">Before: Virtuoso schematic</th>
-    <th width="50%" align="center">After: Sch2PNG export</th>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="middle">
-      <a href="docs/images/amplifier-before.png"><img src="docs/images/amplifier-before.png" alt="Amplifier in Virtuoso" width="440"></a>
-    </td>
-    <td width="50%" align="center" valign="middle">
-      <a href="docs/images/amplifier-after.png"><img src="docs/images/amplifier-after.png" alt="Amplifier exported with W/L, nf and m annotations" width="440"></a>
-    </td>
-  </tr>
-</table>
-
-</details>
-
-<details>
-<summary><strong>Current generator — before and after</strong></summary>
-
-<table>
-  <tr>
-    <th width="50%" align="center">Before: Virtuoso schematic</th>
-    <th width="50%" align="center">After: Sch2PNG export</th>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="middle">
-      <a href="docs/images/current-generator-before.png"><img src="docs/images/current-generator-before.png" alt="Current generator in Virtuoso" width="440"></a>
-    </td>
-    <td width="50%" align="center" valign="middle">
-      <a href="docs/images/current-generator-after.png"><img src="docs/images/current-generator-after.png" alt="Current generator exported with W/L annotations" width="440"></a>
-    </td>
-  </tr>
-</table>
-
-</details>
-
-<details>
-<summary><strong>Settings in Virtuoso</strong></summary>
+<summary>Settings in Virtuoso</summary>
 
 <a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="Sch2PNG settings for output, annotations, colours and disabled-instance filtering" width="420"></a>
 
