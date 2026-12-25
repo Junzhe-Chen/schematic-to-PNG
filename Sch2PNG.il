@@ -29,14 +29,18 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 2
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 3
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
-    hiFormDelete(Sch2PNGConfigForm)
+    ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
+    ; handle after deletion succeeds; mapped forms/callbacks can prevent it.
+    unless(hiDeleteForm(Sch2PNGConfigForm)
+      error("Sch2PNG: Close Settings, then reload Sch2PNG.il from the CIW.\n")
+    )
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 2
+  Sch2PNGUIRevision = 3
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
