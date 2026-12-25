@@ -38,7 +38,7 @@ hiSetBindKey("Schematics" "Ctrl Shift <Key>E" "Sch2PNG()")
 | **Include W/L** | Replace numeric `w=`/`w:` and `l=`/`l:` pairs with compact vertical W-over-L fractions in micrometres. | On |
 | **Include finger count (nf)** | Rewrite visible `nf`, `finger` or `fingers` annotations as `nf=<count>`. | Off |
 | **Include total multiplier (m)** | Rewrite `totalM` as `m=<total>`; use a standalone `m`, `mult` or `multiplier` when no nearby total is shown. | Off |
-| **Ignore disabled instances and orphan nets** | Exclude `nlAction="ignore"` instances and nets made unconnected by their removal, using a temporary copy. | Off |
+| **Ignore disabled instances and attached wires** | Exclude `nlAction="ignore"` instances and their dangling wire branches, using a temporary copy. | Off |
 | **Include instance number (M0/I3)** | Retain visible instance identifiers from the schematic database. | Off |
 | **Include instance name (cell/model)** | Retain visible cell names and the CDF `model` parameter, when available. | Off |
 | **Output filename** | Custom basename for the SVG and PNG; blank selects automatic library/cell/view paths. | Blank |
@@ -46,13 +46,15 @@ hiSetBindKey("Schematics" "Ctrl Shift <Key>E" "Sch2PNG()")
 | **Padding** | Margin around visible content, in SVG units. | 32 |
 | **Line width** | Drawing stroke width in SVG units. | 3.5 |
 | **Text scale (25–400%)** | Resize all labels, including W/L, without scaling circuit geometry. | 100% |
+| **Annotation colour** | Shared six-digit hex colour for W/L text and dividing bars, `nf=` and `m=` labels. | `#222222` |
+| **Bold annotations (W/L, nf, m)** | Make W/L, finger-count and multiplier text heavier. | Off |
 | **Instance port colour** | Six-digit hex colour for instance pin markers and labels. | `#000000` |
 | **I/O port colour** | Separate six-digit hex colour for top-level I/O arrows and their labels. | `#000000` |
 | **Font file** | Explicit font path, or blank for automatic discovery. | Blank |
 
 Instance number means an identifier such as `M0`, not multiplicity such as `m=4`. Counts use `nf=` and `m=` without changing W/L or multiplying values. `totalM` takes precedence over a local multiplier in the same annotation column. Simulator-only `simM` and fin-count `nfin` labels are omitted because they are not necessarily total multipliers or finger counts. Both count checkboxes can be enabled together. Wire/pin labels remain visible regardless of the instance checkboxes.
 
-W/L fractions use measured text widths and tight spacing around the dividing bar. Set **Text scale** to 80% for smaller labels or 125% for larger labels. Existing text baselines stay fixed; larger labels can overlap nearby circuit geometry.
+W/L fractions use measured text widths and tight spacing around the dividing bar. A small white backdrop at 88% opacity improves readability over other text while leaving underlying drawing faintly visible. **Annotation colour** and **Bold annotations** apply together to W/L, `nf=` and `m=`; port and wire labels retain their own styles. Set **Text scale** to 80% for smaller labels or 125% for larger labels. Existing text baselines stay fixed; larger labels can overlap nearby circuit geometry.
 
 These options retain labels already present in the SVG. Make hidden labels visible in Virtuoso before exporting. Cell/model identification uses database values and exact text matches on annotation layers; custom PDK label formats or differently named model parameters may need adaptation. Rotated annotations and first-tspan offsets are supported. Unsupported W/L expressions and genuinely ambiguous pairs produce a diagnostic with the offending width and position; disable **Include W/L** to export without fractions. A schematic with no MOS dimensions exports normally.
 
@@ -60,7 +62,9 @@ The label and drawing settings affect the PNG and Python's cleaned SVG output. T
 
 ## Ignoring commented or disabled instances
 
-Enable **Ignore disabled instances and orphan nets** for devices marked with the schematic instance property `nlAction="ignore"` (Cadence's Ignore Instances action). Sch2PNG makes an independent temporary cell in the same library, records their connected wire figures, removes the instances, and refreshes connectivity. It then removes affected nets and their wire/label figures only when no surviving instance terminal or top-level I/O terminal remains. Nets with surviving connections, dangling branches of live nets, and unrelated floating wires remain. This follows [Cadence's floating-net criterion](https://community.cadence.com/cadence_technology_forums/f/custom-ic-skill/12645/how-to-select-and-delete-all-the-floating-nets-in-a-cell).
+Enable **Ignore disabled instances and attached wires** for devices marked with the schematic instance property `nlAction="ignore"` (Cadence's Ignore Instances action). Sch2PNG records their pin locations in an independent temporary cell, removes the instances, and traces the wire branches left at those locations. It removes each dangling branch up to a surviving pin or wire junction, including labels on removed wire portions. Connections between remaining components and top-level I/O ports stay intact.
+
+Tracing uses physical wire segments, so it also removes an isolated source stub whose net name is used elsewhere. Whole-net checks alone cannot identify those stubs, as explained in [Cadence's discussion of dangling schematic wires](https://community.cadence.com/cadence_technology_forums/f/custom-ic-skill/37956/detect-and-optional-remove-dangling-floating-schematic-lines). Unrelated floating wires are not cleanup starting points.
 
 The copy is exported, closed and deleted; the original schematic is not edited or saved.
 
@@ -117,6 +121,8 @@ Sch2PNGOptions['instanceName] = nil
 Sch2PNGOptions['fingers] = nil
 Sch2PNGOptions['multiplier] = nil
 Sch2PNGOptions['textScale] = 100.0 ; percentage, 25 through 400
+Sch2PNGOptions['annotationColor] = "#222222"
+Sch2PNGOptions['annotationBold] = nil
 Sch2PNGOptions['ignoreDisabled] = nil
 Sch2PNGOptions['instanceColor] = "#000000"
 Sch2PNGOptions['color] = "#000000" ; top-level I/O colour
@@ -145,6 +151,10 @@ python3 Sch2PNG.py input.svg --png output.png --show-wl false \
 python3 Sch2PNG.py input.svg --png output.png --show-fingers true \
   --show-multiplier true --text-scale 0.8 \
   --instance-port-color '#0066A6' --io-color '#A60040'
+
+# Give W/L, nf= and m= a shared colour and heavier text.
+python3 Sch2PNG.py input.svg --png output.png --show-fingers true \
+  --show-multiplier true --annotation-color '#174A7E' --bold-annotations true
 
 # Select a font explicitly.
 python3 Sch2PNG.py input.svg --png output.png --font-file /path/to/font.ttf

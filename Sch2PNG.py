@@ -17,6 +17,8 @@ Transistor labels are vertical W-over-L fractions with no units displayed.
 Values are converted to micrometres; instance multiplicity is not applied.
 Finger and total multiplier annotations become nf= and m= without changing W/L values.
 Use --text-scale 0.25..4 to resize labels (default: 1).
+W/L fractions have a subtle white backdrop. Use --annotation-color and
+--bold-annotations to style W/L, nf and m together.
 Original junction dots are scaled to 90%; instance and I/O ports have separate colours.
 Cropping measures the rendered transparent drawing, including text, rotated
 labels and stroke edges; padding is in SVG coordinate units. The viewBox changes
@@ -408,6 +410,20 @@ def fraction_text_metrics(content, font_path):
     return tuple(value / 1024 for value in font.getbbox(content, anchor='ls'))
 
 
+def style_annotation(element, color, bold, font_size):
+    """Embolden with a small outline, including fonts without a bold face.
+
+    Keep the measured font weight unchanged so glyph metrics and fraction
+    bounds stay consistent in both resvg and external SVG viewers.
+    """
+    stroke = color if bold else 'none'
+    width = font_size * .035 if bold else 0.
+    element.set('font-weight', 'normal')
+    add_style(element, f'fill:{color} !important;stroke:{stroke} !important;'
+              f'stroke-width:{width:.12g};stroke-linejoin:round;paint-order:stroke fill;'
+              'font-weight:normal !important')
+
+
 def annotation_text_origin(element, contexts):
     """Return the first glyph's local origin, including Cadence's tspan offsets.
 
@@ -462,7 +478,8 @@ def same_annotation_column(matrix, x, y, other_matrix, other_x, other_y):
     return math.isclose(along, 0., abs_tol=1e-6) and abs(across) <= 30 + 1e-6
 
 
-def transistor_labels(root, text_scale=1.0):
+def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
+                      bold_annotations=False):
     """Build W/L fractions without discarding source coordinate transforms.
 
     Accept Cadence's numeric w=/l= and w:/l: forms. Pair within one parent,
@@ -472,6 +489,8 @@ def transistor_labels(root, text_scale=1.0):
     from decimal import Decimal, DecimalException, localcontext
     if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
         raise ValueError('Text scale must be between 0.25 and 4')
+    if not re.fullmatch(r'#[0-9a-fA-F]{6}', annotation_color):
+        raise ValueError('Annotation colour must be a six-digit hex colour, e.g. #0066A6')
     pattern = re.compile(rf'^([wl])\s*([=:])\s*({NUMBER})\s*([numµμp]?)\s*(?:m)?$', re.I)
     factors = {'': Decimal('1e6'), 'm': Decimal('1000'),
                'u': Decimal(1), 'µ': Decimal(1), 'μ': Decimal(1),
@@ -563,16 +582,28 @@ def transistor_labels(root, text_scale=1.0):
         label = ET.Element('{%s}g' % SVG, {
             'class': 'transistor_wl', 'data-width': numerator, 'data-length': denominator,
             'data-box-width': str(fraction_width)})
+        # Draw beneath the fraction but above existing schematic text. The
+        # tight, translucent white patch reduces collisions without a box border.
+        ET.SubElement(label, '{%s}rect' % SVG, {
+            'class': 'wl_backdrop',
+            'x': f'{-fraction_width / 2 - text_scale:.12g}',
+            'y': f'{local_top:.12g}',
+            'width': f'{fraction_width + 2 * text_scale:.12g}',
+            'height': f'{local_bottom - local_top:.12g}',
+            'rx': f'{text_scale:.12g}',
+            'style': 'fill:#ffffff;fill-opacity:0.88;stroke:none'})
         for value, baseline in zip((numerator, denominator), baselines):
             text = ET.SubElement(label, '{%s}text' % SVG, {
                 'x': '0', 'y': str(baseline), 'text-anchor': 'middle',
                 'font-family': 'Helvetica', 'font-size': str(font_size),
-                'style': 'fill:#222222;stroke:none;white-space:pre'})
+                'style': 'white-space:pre'})
             text.text = value
+            style_annotation(text, annotation_color, bold_annotations, font_size)
         ET.SubElement(label, '{%s}line' % SVG, {
             'x1': str(-fraction_width / 2), 'x2': str(fraction_width / 2),
             'y1': '0', 'y2': '0',
-            'style': f'stroke:#222222;stroke-width:{1.2 * text_scale:g};fill:none'})
+            'style': f'stroke:{annotation_color};'
+                     f'stroke-width:{(1.6 if bold_annotations else 1.2) * text_scale:g};fill:none'})
         labels.append(label)
         placements.append((label, label_matrix, fraction_width, local_top, local_bottom))
     if any(axis == 'l' and separator == '=' and id(element) not in used
@@ -788,12 +819,14 @@ def rewrite_parameter(element, content, contexts):
 def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
           *, show_instance_number=False, show_instance_name=False, instance_labels=None,
           show_fingers=False, show_multiplier=False, ignore_disabled=False,
-          instance_port_color='#000000', text_scale=1.0):
+          instance_port_color='#000000', text_scale=1.0,
+          annotation_color='#222222', bold_annotations=False):
     if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
     if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
         raise ValueError('Text scale must be between 0.25 and 4')
-    for name, color in (('I/O port', io_color), ('Instance port', instance_port_color)):
+    for name, color in (('I/O port', io_color), ('Instance port', instance_port_color),
+                        ('Annotation', annotation_color)):
         if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
             raise ValueError(f'{name} colour must be a six-digit hex colour, e.g. #0066A6')
     if ignore_disabled and (instance_labels or {}).get('filtered') != {'nlAction=ignore'}:
@@ -813,7 +846,8 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
     if root.tag != '{%s}svg' % SVG:
         raise ValueError('Input must be an SVG document')
     io_labels = io_port_labels(root) if io_color != instance_port_color else set()
-    labels = transistor_labels(root, text_scale) if show_wl else []
+    labels = transistor_labels(root, text_scale, annotation_color=annotation_color,
+                               bold_annotations=bold_annotations) if show_wl else []
     parameters = parameter_labels(root, show_fingers, show_multiplier)
     contexts = annotation_contexts(root)
     for parent in list(root.iter()):
@@ -860,6 +894,10 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
     # Classify ports and resolve original baselines before resizing labels.
     # Fractions already include text_scale in their layout and bounds.
     scale_text(root, text_scale)
+    contexts = annotation_contexts(root)
+    for element in parameters:
+        style_annotation(element, annotation_color, bold_annotations,
+                         effective_font_size(element, contexts))
     root.extend(labels)
     # Use exactly the same text layout for measurement, SVG and PNG.
     prepare_fonts(root)
@@ -874,6 +912,7 @@ DEFAULTS = {
     'show_instance_number': 'false', 'show_instance_name': 'false',
     'show_fingers': 'false', 'show_multiplier': 'false',
     'instance_port_color': '#000000', 'text_scale': 1.0,
+    'annotation_color': '#222222', 'bold_annotations': 'false',
 }
 
 
@@ -932,6 +971,13 @@ def interactive_options(args):
         args.show_fingers = ask('Include finger counts? (y/n)', 'n', yes_no)
     if args.show_multiplier is None:
         args.show_multiplier = ask('Include multiplier annotations? (y/n)', 'n', yes_no)
+    if args.annotation_color is None:
+        args.annotation_color = ask('Annotation colour (W/L, nf, m; #RRGGBB)',
+            DEFAULTS['annotation_color'],
+            valid=lambda v: bool(re.fullmatch(r'#[0-9a-fA-F]{6}', v)),
+            hint='Enter a colour such as #0066A6.')
+    if args.bold_annotations is None:
+        args.bold_annotations = ask('Bold annotations (W/L, nf, m)? (y/n)', 'n', yes_no)
     if args.instance_port_color is None:
         args.instance_port_color = ask('Instance port colour (#RRGGBB)', DEFAULTS['instance_port_color'],
             valid=lambda v: bool(re.fullmatch(r'#[0-9a-fA-F]{6}', v)),
@@ -1005,6 +1051,10 @@ def main(argv=None):
     parser.add_argument('--line-width', type=float, help='Wire thickness (default: 3.5)')
     parser.add_argument('--text-scale', type=float,
                         help='Scale all labels from 0.25 to 4; 1 = 100%% (default: 1)')
+    parser.add_argument('--annotation-color',
+                        help='W/L, nf and m colour as #RRGGBB (default: #222222)')
+    parser.add_argument('--bold-annotations', choices=('true', 'false'),
+                        help='Embolden W/L, nf and m labels (default: false)')
     parser.add_argument('--padding', type=float, help='Crop margin (default: 32)')
     parser.add_argument('--io-color', help='Top-level I/O arrow and label colour (default: #000000)')
     parser.add_argument('--instance-port-color', help='Instance pin and label colour (default: #000000)')
@@ -1075,7 +1125,9 @@ def main(argv=None):
                      show_multiplier=args.show_multiplier == 'true',
                      ignore_disabled=args.ignore_disabled == 'true',
                      instance_port_color=args.instance_port_color,
-                     text_scale=args.text_scale)
+                     text_scale=args.text_scale,
+                     annotation_color=args.annotation_color,
+                     bold_annotations=args.bold_annotations == 'true')
         if args.png:
             data = render(tree.getroot(), background='#ffffff', width=args.png_width)
             save_png(args.png, data)

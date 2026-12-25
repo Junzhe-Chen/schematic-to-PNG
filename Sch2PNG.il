@@ -22,10 +22,12 @@ unless(boundp('Sch2PNGOptions)
   Sch2PNGOptions['fingers] = nil
   Sch2PNGOptions['multiplier] = nil
   Sch2PNGOptions['ignoreDisabled] = nil
+  Sch2PNGOptions['annotationBold] = nil
 )
 ; Migrate an existing session without overwriting its I/O colour preference.
 unless(Sch2PNGOptions['instanceColor] Sch2PNGOptions['instanceColor] = "#000000")
 unless(Sch2PNGOptions['textScale] Sch2PNGOptions['textScale] = 100.0)
+unless(Sch2PNGOptions['annotationColor] Sch2PNGOptions['annotationColor] = "#222222")
 unless(boundp('Sch2PNGJobs) Sch2PNGJobs = makeTable('Sch2PNGJobs nil))
 unless(boundp('Sch2PNGBusy) Sch2PNGBusy = makeTable('Sch2PNGBusy nil))
 unless(boundp('Sch2PNGJobInputs) Sch2PNGJobInputs = makeTable('Sch2PNGJobInputs nil))
@@ -35,7 +37,7 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 5
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 6
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
     ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
@@ -46,7 +48,7 @@ unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 5
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 5
+  Sch2PNGUIRevision = 6
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -138,6 +140,8 @@ procedure(Sch2PNGStart(svg png labels jobDir)
         Sch2PNGOptions['textScale] / 100.0)
       " --io-color " Sch2PNGQuote(Sch2PNGOptions['color])
       " --instance-port-color " Sch2PNGQuote(Sch2PNGOptions['instanceColor])
+      " --annotation-color " Sch2PNGQuote(Sch2PNGOptions['annotationColor])
+      " --bold-annotations " if(Sch2PNGOptions['annotationBold] then "true" else "false")
       " --show-wl " if(Sch2PNGOptions['fractions] then "true" else "false")
       " --show-fingers " if(Sch2PNGOptions['fingers] then "true" else "false")
       " --show-multiplier " if(Sch2PNGOptions['multiplier] then "true" else "false")
@@ -234,8 +238,335 @@ procedure(Sch2PNGDisabledNetFigures(cv)
   )
 )
 
-; A live instance terminal or a top-level I/O terminal keeps the entire net.
-; This deliberately preserves dangling branches of a still-connected net.
+; Physical pin positions must not depend on instTerms: ignored instances may
+; have no extracted connection records. Also handle symbol pin figures that
+; are drawn directly on the pin/drawing layer.
+procedure(Sch2PNGInstancePinBoxes(inst)
+  let((boxes figs)
+    foreach(term inst~>master~>terminals
+      foreach(pin term~>pins
+        figs = pin~>figs
+        unless(figs when(pin~>fig figs = list(pin~>fig)))
+        foreach(fig figs
+          when(fig~>bBox
+            boxes = cons(dbTransformBBox(fig~>bBox inst~>transform) boxes)
+          )
+        )
+      )
+    )
+    foreach(fig inst~>master~>shapes
+      when(fig~>layerName == "pin" && fig~>purpose == "drawing" && fig~>bBox
+        boxes = cons(dbTransformBBox(fig~>bBox inst~>transform) boxes)
+      )
+    )
+    boxes
+  )
+)
+
+procedure(Sch2PNGPointInBox(point box)
+  xCoord(point) >= xCoord(car(box)) - 1e-9 &&
+  xCoord(point) <= xCoord(cadr(box)) + 1e-9 &&
+  yCoord(point) >= yCoord(car(box)) - 1e-9 &&
+  yCoord(point) <= yCoord(cadr(box)) + 1e-9
+)
+
+procedure(Sch2PNGWireNode(net point)
+  let((x y)
+    x = xCoord(point)
+    y = yCoord(point)
+    when(abs(x) < 0.5e-9 x = 0.0)
+    when(abs(y) < 0.5e-9 y = 0.0)
+    sprintf(nil "%s|%.9f,%.9f" net x y)
+  )
+)
+
+; Return the position along a segment, or nil when the point is off it.
+procedure(Sch2PNGSegmentPosition(point start finish)
+  let((dx dy px py span fraction)
+    dx = xCoord(finish) - xCoord(start)
+    dy = yCoord(finish) - yCoord(start)
+    px = xCoord(point) - xCoord(start)
+    py = yCoord(point) - yCoord(start)
+    span = dx*dx + dy*dy
+    when(span > 1e-18
+      fraction = (px*dx + py*dy) / span
+      when(fraction >= -1e-9 && fraction <= 1.0 + 1e-9 &&
+           abs(px*dy - py*dx) <= 1e-9 * max(1.0 sqrt(span))
+        max(0.0 min(1.0 fraction))
+      )
+    )
+  )
+)
+
+; Conservative contact points for unfamiliar wire geometry. Preserve the
+; contact itself instead of protecting an otherwise removable whole branch.
+procedure(Sch2PNGWireBoxContacts(points box)
+  let((contacts previous dx dy fraction point)
+    foreach(finish points
+      when(Sch2PNGPointInBox(finish box) contacts = cons(finish contacts))
+      when(previous
+        dx = xCoord(finish) - xCoord(previous)
+        dy = yCoord(finish) - yCoord(previous)
+        when(abs(dx) > 1e-12
+          foreach(x list(xCoord(car(box)) xCoord(cadr(box)))
+            fraction = (x - xCoord(previous)) / dx
+            point = list(x yCoord(previous) + fraction*dy)
+            when(fraction >= 0.0 && fraction <= 1.0 && Sch2PNGPointInBox(point box)
+              contacts = cons(point contacts)
+            )
+          )
+        )
+        when(abs(dy) > 1e-12
+          foreach(y list(yCoord(car(box)) yCoord(cadr(box)))
+            fraction = (y - yCoord(previous)) / dy
+            point = list(xCoord(previous) + fraction*dx y)
+            when(fraction >= 0.0 && fraction <= 1.0 && Sch2PNGPointInBox(point box)
+              contacts = cons(point contacts)
+            )
+          )
+        )
+      )
+      previous = finish
+    )
+    contacts
+  )
+)
+
+; Pure geometry: records are (wireId netKey points). Return changed wires as
+; (wireId retainedPoints); nil points means delete the whole wire. Net-qualified
+; nodes keep crossing, electrically distinct nets separate. Split at actual
+; vertices and pin positions, including T junctions inside a long wire.
+procedure(Sch2PNGPruneWireData(records seeds protected)
+  let((nodes groupPoints edges adjacent wireEdges removed keepNodes queue
+        edgeCount net point key previous breaks fraction ordered start finish
+        firstKey lastKey edgeId edge other active plans ids chains chain changed)
+    nodes = makeTable('Sch2PNGWireNodes nil)
+    groupPoints = makeTable('Sch2PNGWireGroups nil)
+    edges = makeTable('Sch2PNGWireEdges nil)
+    adjacent = makeTable('Sch2PNGWireAdjacency nil)
+    wireEdges = makeTable('Sch2PNGWireOrder nil)
+    removed = makeTable('Sch2PNGRemovedEdges nil)
+    keepNodes = makeTable('Sch2PNGProtectedNodes nil)
+    edgeCount = 0
+    ; A bus/member tap can have distinct net IDs. Keep such contacts as
+    ; barriers instead of treating them as either disconnected or merged.
+    foreach(record records
+      foreach(point caddr(record)
+        foreach(otherRecord records
+          unless(cadr(record) == cadr(otherRecord)
+            previous = nil
+            foreach(finish caddr(otherRecord)
+              when(previous && Sch2PNGSegmentPosition(point previous finish) != nil
+                protected = cons(point protected)
+              )
+              previous = finish
+            )
+          )
+        )
+      )
+    )
+    foreach(record records
+      net = cadr(record)
+      foreach(point caddr(record)
+        key = Sch2PNGWireNode(net point)
+        unless(nodes[key]
+          nodes[key] = point
+          groupPoints[net] = cons(point groupPoints[net])
+        )
+      )
+    )
+    foreach(net groupPoints
+      foreach(point append(seeds protected)
+        key = Sch2PNGWireNode(net point)
+        unless(nodes[key]
+          nodes[key] = point
+          groupPoints[net] = cons(point groupPoints[net])
+        )
+      )
+      foreach(point protected keepNodes[Sch2PNGWireNode(net point)] = t)
+      foreach(point seeds queue = cons(Sch2PNGWireNode(net point) queue))
+    )
+    foreach(record records
+      net = cadr(record)
+      previous = nil
+      foreach(point caddr(record)
+        when(previous
+          breaks = nil
+          foreach(candidate groupPoints[net]
+            fraction = Sch2PNGSegmentPosition(candidate previous point)
+            when(fraction != nil breaks = cons(list(fraction candidate) breaks))
+          )
+          ordered = sort(breaks lambda((a b) car(a) < car(b)))
+          start = nil
+          foreach(item ordered
+            finish = cadr(item)
+            when(start
+              firstKey = Sch2PNGWireNode(net start)
+              lastKey = Sch2PNGWireNode(net finish)
+              unless(firstKey == lastKey
+                edgeCount = edgeCount + 1
+                edges[edgeCount] = list(car(record) firstKey lastKey start finish)
+                adjacent[firstKey] = cons(edgeCount adjacent[firstKey])
+                adjacent[lastKey] = cons(edgeCount adjacent[lastKey])
+                wireEdges[car(record)] = cons(edgeCount wireEdges[car(record)])
+              )
+            )
+            start = finish
+          )
+        )
+        previous = point
+      )
+    )
+    ; Only removed-pin seeds start pruning. Other pre-existing floating ends
+    ; remain. Follow a newly exposed leaf, stopping at a pin or live junction.
+    while(queue
+      key = car(queue)
+      queue = cdr(queue)
+      unless(keepNodes[key]
+        active = setof(id adjacent[key] !removed[id])
+        when(length(active) == 1
+          edgeId = car(active)
+          removed[edgeId] = t
+          edge = edges[edgeId]
+          other = if(cadr(edge) == key then caddr(edge) else cadr(edge))
+          queue = cons(other queue)
+        )
+      )
+    )
+    foreach(record records
+      ids = reverse(wireEdges[car(record)])
+      changed = exists(id ids removed[id])
+      when(changed
+        chains = nil
+        chain = nil
+        foreach(id ids
+          edge = edges[id]
+          if(removed[id] then
+            when(chain chains = cons(chain chains) chain = nil)
+          else
+            if(chain then
+              chain = append(chain list(nth(4 edge)))
+            else
+              chain = list(nth(3 edge) nth(4 edge))
+            )
+          )
+        )
+        when(chain chains = cons(chain chains))
+        when(length(chains) > 1
+          error("Sch2PNG: Cannot safely trim a self-intersecting wire in the export copy.\n")
+        )
+        plans = cons(list(car(record) car(chains)) plans)
+      )
+    )
+    plans
+  )
+)
+
+procedure(Sch2PNGDistanceToWire(point points)
+  let((previous dx dy px py span fraction distance best)
+    foreach(finish points
+      when(previous
+        dx = xCoord(finish) - xCoord(previous)
+        dy = yCoord(finish) - yCoord(previous)
+        px = xCoord(point) - xCoord(previous)
+        py = yCoord(point) - yCoord(previous)
+        span = dx*dx + dy*dy
+        fraction = if(span > 1e-18 then max(0.0 min(1.0 (px*dx + py*dy) / span)) else 0.0)
+        px = px - fraction*dx
+        py = py - fraction*dy
+        distance = px*px + py*py
+        when(best == nil || distance < best best = distance)
+      )
+      previous = finish
+    )
+    best
+  )
+)
+
+procedure(Sch2PNGRemoveDisabledWires(cv seedBoxes)
+  let((records points seeds protected boxes figs plans count wire retained oldPoints
+        oldDistance newDistance unsafeBoxes)
+    foreach(inst cv~>instances boxes = append(Sch2PNGInstancePinBoxes(inst) boxes))
+    foreach(term cv~>terminals
+      foreach(pin term~>pins
+        figs = pin~>figs
+        unless(figs when(pin~>fig figs = list(pin~>fig)))
+        foreach(fig figs
+          if(fig~>objType == "inst" then
+            boxes = append(Sch2PNGInstancePinBoxes(fig) boxes)
+          else
+            when(fig~>bBox boxes = cons(fig~>bBox boxes))
+          )
+        )
+      )
+    )
+    foreach(fig cv~>shapes
+      when(fig~>layerName == "wire" && fig~>purpose == "drawing"
+        if(member(fig~>objType list("line" "path")) && length(fig~>points) >= 2 then
+          records = cons(list(fig sprintf(nil "%L" fig~>net) fig~>points) records)
+          points = append(fig~>points points)
+        else
+          when(fig~>bBox unsafeBoxes = cons(fig~>bBox unsafeBoxes))
+        )
+      )
+    )
+    ; Preserve contacts with unfamiliar wire geometry. Bounding boxes may
+    ; retain a little extra wire, but never cut through an unknown connection.
+    foreach(record records
+      foreach(box unsafeBoxes
+        protected = append(Sch2PNGWireBoxContacts(caddr(record) box) protected)
+      )
+    )
+    foreach(box seedBoxes
+      seeds = cons(centerBox(box) seeds)
+      foreach(point points when(Sch2PNGPointInBox(point box) seeds = cons(point seeds)))
+    )
+    foreach(box boxes
+      protected = cons(centerBox(box) protected)
+      foreach(point points when(Sch2PNGPointInBox(point box) protected = cons(point protected)))
+    )
+    ; Hierarchical pin-layer query also protects schematic I/O pin symbols.
+    foreach(point append(points seeds)
+      when(dbGetOverlaps(cv list(point point) list("pin" "drawing") 1)
+        protected = cons(point protected)
+      )
+    )
+    plans = Sch2PNGPruneWireData(records seeds protected)
+    count = 0
+    foreach(plan plans
+      wire = car(plan)
+      retained = cadr(plan)
+      when(dbIsId(wire)
+        if(retained then
+          oldPoints = wire~>points
+          figs = wire~>children
+          foreach(child figs
+            when(dbIsId(child) && child~>objType == "label" &&
+                 child~>lpp == list("wire" "label") && child~>xy
+              oldDistance = Sch2PNGDistanceToWire(child~>xy oldPoints)
+              newDistance = Sch2PNGDistanceToWire(child~>xy retained)
+              when(oldDistance != nil && newDistance != nil && oldDistance + 1e-12 < newDistance
+                unless(dbDeleteObject(child)
+                  error("Sch2PNG: Cannot remove a detached wire label in the export copy.\n")
+                )
+              )
+            )
+          )
+          wire~>points = retained
+        else
+          unless(dbDeleteObject(wire)
+            error("Sch2PNG: Cannot remove a disabled-instance wire in the export copy.\n")
+          )
+        )
+        count = count + 1
+      )
+    )
+    count
+  )
+)
+
+; After physical branch cleanup, remove any affected logical nets that have
+; no remaining instance or top-level terminal, including their labels.
 procedure(Sch2PNGRemoveOrphanNets(cv affected)
   let((orphans count figs)
     orphans = setof(net cv~>nets
@@ -283,7 +614,8 @@ procedure(Sch2PNGExportSVGWindow(win path)
 ; genuinely separate temporary cell before deleting anything. Only the copy
 ; is edited/saved; nets orphaned by removal are cleaned from the copy.
 procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
-  let((lib cell view copyCV copyWin copied owned ok count leaf cellObj affected removedNets)
+  let((lib cell view copyCV copyWin copied owned ok count leaf cellObj affected
+        removedNets seedBoxes removedWires)
     if(Sch2PNGOptions['ignoreDisabled] &&
        exists(inst cv~>instances Sch2PNGIsDisabled(inst)) then
       lib = cv~>libName
@@ -306,6 +638,11 @@ procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
           owned = t
           Sch2PNGExtractConnections(copyCV)
           affected = Sch2PNGDisabledNetFigures(copyCV)
+          foreach(inst copyCV~>instances
+            when(Sch2PNGIsDisabled(inst)
+              seedBoxes = append(Sch2PNGInstancePinBoxes(inst) seedBoxes)
+            )
+          )
           count = 0
           foreach(inst copyCV~>instances
             when(Sch2PNGIsDisabled(inst)
@@ -318,8 +655,10 @@ procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
           unless(count > 0 && !exists(inst copyCV~>instances Sch2PNGIsDisabled(inst))
             error("Sch2PNG: Could not verify disabled-instance removal in the export copy.\n")
           )
+          removedWires = Sch2PNGRemoveDisabledWires(copyCV seedBoxes)
           Sch2PNGExtractConnections(copyCV)
           removedNets = Sch2PNGRemoveOrphanNets(copyCV affected)
+          when(removedNets > 0 Sch2PNGExtractConnections(copyCV))
           when(labels Sch2PNGWriteLabels(copyCV labels))
           unless(dbSave(copyCV)
             error("Sch2PNG: Cannot save the temporary export copy.\n")
@@ -339,8 +678,8 @@ procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
           )
           when(copied~>bBox hiZoomIn(copyWin copied~>bBox))
           ok = Sch2PNGExportSVGWindow(copyWin path)
-          printf("Sch2PNG: Omitted %d instance(s) with nlAction=ignore; removed %d orphan net(s).\n"
-            count removedNets)
+          printf("Sch2PNG: Omitted %d instance(s); trimmed/deleted %d wire(s), removed %d orphan net(s).\n"
+            count removedWires removedNets)
         )
         progn(
           when(copyWin errset(hiCloseWindow(copyWin) t))
@@ -571,6 +910,7 @@ procedure(Sch2PNGApplySettings()
        f->textScale->value && f->textScale->value >= 25 && f->textScale->value <= 400 &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->pinColor->value) &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->instanceColor->value) &&
+       pcreMatchp("^#[0-9a-fA-F]{6}$" f->annotationColor->value) &&
        f->pythonExe->value != "" &&
        stemResult &&
        (f->fontFile->value == "" || isFile(simplifyFilename(f->fontFile->value))) &&
@@ -582,6 +922,8 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['textScale] = f->textScale->value
       Sch2PNGOptions['color] = f->pinColor->value
       Sch2PNGOptions['instanceColor] = f->instanceColor->value
+      Sch2PNGOptions['annotationColor] = f->annotationColor->value
+      Sch2PNGOptions['annotationBold] = f->annotationBold->value
       Sch2PNGOptions['fractions] = f->fractions->value
       Sch2PNGOptions['fingers] = f->fingers->value
       Sch2PNGOptions['multiplier] = f->multiplier->value
@@ -598,7 +940,7 @@ procedure(Sch2PNGApplySettings()
       hiSetCallbackStatus(f nil)
       Sch2PNGMessage(strcat("Choose a folder or leave it blank for the project default.\n"
         "Use a base filename without directory separators; blank uses library/cell/view.\n"
-        "Check widths, padding, text scale (25-400%), both port colours, Python and font file.\n"
+        "Check widths, padding, text scale (25-400%), port/annotation colours, Python and font file.\n"
         "See the CIW for folder errors.") t)
       nil
     )
@@ -624,12 +966,14 @@ procedure(Sch2PNGSettings()
         hiCreateIntField(?name 'margin ?prompt "Padding (SVG units)" ?value 32)
         hiCreateFloatField(?name 'stroke ?prompt "Line width (SVG units)" ?value 3.5)
         hiCreateFloatField(?name 'textScale ?prompt "Text scale (25-400%)" ?value 100.0)
+        hiCreateStringField(?name 'annotationColor ?prompt "Annotation colour (#RRGGBB)" ?value "#222222")
+        hiCreateBooleanButton(?name 'annotationBold ?buttonText "Bold annotations (W/L, nf, m)" ?value nil)
         hiCreateStringField(?name 'pinColor ?prompt "I/O port colour (#RRGGBB)" ?value "#000000")
         hiCreateStringField(?name 'instanceColor ?prompt "Instance port colour (#RRGGBB)" ?value "#000000")
         hiCreateBooleanButton(?name 'fractions ?buttonText "Include W/L" ?value t)
         hiCreateBooleanButton(?name 'fingers ?buttonText "Include finger count (nf)" ?value nil)
         hiCreateBooleanButton(?name 'multiplier ?buttonText "Include total multiplier (m)" ?value nil)
-        hiCreateBooleanButton(?name 'ignoreDisabled ?buttonText "Ignore disabled instances and orphan nets" ?value nil)
+        hiCreateBooleanButton(?name 'ignoreDisabled ?buttonText "Ignore disabled instances and attached wires" ?value nil)
         hiCreateBooleanButton(?name 'instanceNumber ?buttonText "Include instance number (M0/I3)" ?value nil)
         hiCreateBooleanButton(?name 'instanceName ?buttonText "Include instance name (cell/model)" ?value nil)
         hiCreateStringField(?name 'fontFile ?prompt "Font file (blank = automatic)" ?value "")
@@ -649,6 +993,8 @@ procedure(Sch2PNGSettings()
     Sch2PNGConfigForm->margin->value = Sch2PNGOptions['margin]
     Sch2PNGConfigForm->stroke->value = Sch2PNGOptions['stroke]
     Sch2PNGConfigForm->textScale->value = Sch2PNGOptions['textScale]
+    Sch2PNGConfigForm->annotationColor->value = Sch2PNGOptions['annotationColor]
+    Sch2PNGConfigForm->annotationBold->value = Sch2PNGOptions['annotationBold]
     Sch2PNGConfigForm->pinColor->value = Sch2PNGOptions['color]
     Sch2PNGConfigForm->instanceColor->value = Sch2PNGOptions['instanceColor]
     Sch2PNGConfigForm->fractions->value = Sch2PNGOptions['fractions]
