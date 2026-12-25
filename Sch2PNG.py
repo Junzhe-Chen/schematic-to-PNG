@@ -15,7 +15,8 @@ Fonts are loaded explicitly; use --font-file /path/to/font.ttf to override detec
 This is the background renderer for the Sch2PNG menu in Virtuoso.
 Transistor labels are vertical W-over-L fractions with no units displayed.
 Values are converted to micrometres; instance multiplicity is not applied.
-Finger and multiplier annotations can be retained independently without changing W/L values.
+Finger and total multiplier annotations become nf= and m= without changing W/L values.
+Use --text-scale 0.25..4 to resize labels (default: 1).
 Original junction dots are scaled to 90%; instance and I/O ports have separate colours.
 Cropping measures the rendered transparent drawing, including text, rotated
 labels and stroke edges; padding is in SVG coordinate units. The viewBox changes
@@ -352,6 +353,61 @@ def effective_text_anchor(element, contexts):
     return 'start'
 
 
+def effective_font_size(element, contexts):
+    """Resolve the numeric font units used in Cadence text and nested tspans."""
+    if element is None:
+        return 16.
+    parent = contexts.get(element, (None, None))[0]
+    value = element.get('font-size')
+    important = False
+    for declaration in element.get('style', '').split(';'):
+        name, separator, candidate = declaration.partition(':')
+        if separator and name.strip().lower() == 'font-size':
+            is_important = bool(re.search(r'!\s*important\s*$', candidate, re.I))
+            if is_important or not important:
+                value = re.sub(r'!\s*important\s*$', '', candidate, flags=re.I).strip()
+                important = is_important
+    if value is None or value.strip() in ('inherit', 'unset'):
+        return effective_font_size(parent, contexts)
+    match = re.fullmatch(rf'({NUMBER})(px|em|%|pt)?', value.strip())
+    if not match:
+        raise ValueError('Annotations need a numeric font size')
+    size = float(match[1])
+    if match[2] in ('em', '%'):
+        size *= effective_font_size(parent, contexts) / (100 if match[2] == '%' else 1)
+    elif match[2] == 'pt':
+        size *= 4 / 3
+    if not math.isfinite(size) or size <= 0:
+        raise ValueError('Annotation font size must be positive and finite')
+    return size
+
+
+def scale_text(root, scale):
+    """Resize text once, keeping original baselines and em-based offsets fixed."""
+    if scale == 1:
+        return
+    contexts = annotation_contexts(root)
+    sizes = {element: effective_font_size(element, contexts) for element in root.iter()
+             if element.tag.rsplit('}', 1)[-1] in ('text', 'tspan')}
+    for element, size in sizes.items():
+        for name in ('x', 'y', 'dx', 'dy'):
+            value = element.get(name)
+            if value and 'em' in value:
+                def absolute(match):
+                    return f'{float(match[1]) * size:.12g}'
+                element.set(name, re.sub(rf'({NUMBER})em\b', absolute, value))
+        element.set('font-size', f'{size * scale:.12g}')
+        add_style(element, f'font-size:{size * scale:.12g}px !important')
+
+
+@lru_cache(maxsize=512)
+def fraction_text_metrics(content, font_path):
+    """Measure at a large reference size to retain fractional SVG precision."""
+    from PIL import ImageFont
+    font = ImageFont.truetype(font_path, 1024)
+    return tuple(value / 1024 for value in font.getbbox(content, anchor='ls'))
+
+
 def annotation_text_origin(element, contexts):
     """Return the first glyph's local origin, including Cadence's tspan offsets.
 
@@ -359,27 +415,6 @@ def annotation_text_origin(element, contexts):
     x/y attributes, and sometimes adds a single tspan with dy="1em". Keep that
     actual baseline when comparing columns and positioning a replacement.
     """
-    def inherited_font_size(node):
-        if node is None:
-            return 16.
-        parent = contexts.get(node, (None, None))[0]
-        value = node.get('font-size')
-        for declaration in node.get('style', '').split(';'):
-            name, separator, candidate = declaration.partition(':')
-            if separator and name.strip().lower() == 'font-size':
-                value = candidate.strip()
-        if value is None or value.strip() in ('inherit', 'unset'):
-            return inherited_font_size(parent)
-        match = re.fullmatch(rf'({NUMBER})(px|em)?', value.strip())
-        if not match:
-            raise ValueError('W/L annotations need a numeric font size')
-        size = float(match[1])
-        if match[2] == 'em':
-            size *= inherited_font_size(parent)
-        if not math.isfinite(size) or size <= 0:
-            raise ValueError('W/L annotation font size must be positive and finite')
-        return size
-
     def coordinate(node, name, fallback):
         value = node.get(name)
         if value is None:
@@ -389,7 +424,7 @@ def annotation_text_origin(element, contexts):
             raise ValueError('W/L annotations need single numeric text positions')
         result = float(match[1])
         if match[2] == 'em':
-            result *= inherited_font_size(node)
+            result *= effective_font_size(node, contexts)
         if not math.isfinite(result):
             raise ValueError('W/L annotation positions must be finite')
         return result
@@ -427,7 +462,7 @@ def same_annotation_column(matrix, x, y, other_matrix, other_x, other_y):
     return math.isclose(along, 0., abs_tol=1e-6) and abs(across) <= 30 + 1e-6
 
 
-def transistor_labels(root):
+def transistor_labels(root, text_scale=1.0):
     """Build W/L fractions without discarding source coordinate transforms.
 
     Accept Cadence's numeric w=/l= and w:/l: forms. Pair within one parent,
@@ -435,6 +470,8 @@ def transistor_labels(root):
     Unpaired colon parameters (for example a capacitor w:) are not MOS pairs.
     """
     from decimal import Decimal, DecimalException, localcontext
+    if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
+        raise ValueError('Text scale must be between 0.25 and 4')
     pattern = re.compile(rf'^([wl])\s*([=:])\s*({NUMBER})\s*([numµμp]?)\s*(?:m)?$', re.I)
     factors = {'': Decimal('1e6'), 'm': Decimal('1000'),
                'u': Decimal(1), 'µ': Decimal(1), 'μ': Decimal(1),
@@ -511,15 +548,22 @@ def transistor_labels(root):
             text = format(value, 'f')
             return text.rstrip('0').rstrip('.') if '.' in text else text
         numerator, denominator = display(w), display(l)
-        font_size = 24
-        fraction_width = max(len(numerator), len(denominator)) * font_size * 0.75 + 8
+        font_size = 18 * text_scale
+        font_path, _ = resolve_font(FONT_REQUEST)
+        metrics = [tuple(v * font_size for v in fraction_text_metrics(text, font_path))
+                   for text in (numerator, denominator)]
+        fraction_width = max(box[2] - box[0] for box in metrics) + 4 * text_scale
+        gap = 2 * text_scale
+        baselines = (-gap - metrics[0][3], gap - metrics[1][1])
+        local_top = baselines[0] + metrics[0][1] - text_scale
+        local_bottom = baselines[1] + metrics[1][3] + text_scale
         direction = {'start': 1, 'middle': 0, 'end': -1}[anchor]
         center = x + direction * (fraction_width / 2 + 3)
         label_matrix = matrix_multiply(matrix, (1., 0., 0., 1., center, y))
         label = ET.Element('{%s}g' % SVG, {
             'class': 'transistor_wl', 'data-width': numerator, 'data-length': denominator,
             'data-box-width': str(fraction_width)})
-        for value, baseline in ((numerator, -8), (denominator, 25)):
+        for value, baseline in zip((numerator, denominator), baselines):
             text = ET.SubElement(label, '{%s}text' % SVG, {
                 'x': '0', 'y': str(baseline), 'text-anchor': 'middle',
                 'font-family': 'Helvetica', 'font-size': str(font_size),
@@ -527,9 +571,10 @@ def transistor_labels(root):
             text.text = value
         ET.SubElement(label, '{%s}line' % SVG, {
             'x1': str(-fraction_width / 2), 'x2': str(fraction_width / 2),
-            'y1': '0', 'y2': '0', 'style': 'stroke:#222222;stroke-width:1.8;fill:none'})
+            'y1': '0', 'y2': '0',
+            'style': f'stroke:#222222;stroke-width:{1.2 * text_scale:g};fill:none'})
         labels.append(label)
-        placements.append((label, label_matrix, fraction_width))
+        placements.append((label, label_matrix, fraction_width, local_top, local_bottom))
     if any(axis == 'l' and separator == '=' and id(element) not in used
            for element, axis, _, _, _, _, _, _, separator in params):
         raise ValueError('A transistor L has no matching W')
@@ -538,9 +583,11 @@ def transistor_labels(root):
         return []
     # Move collisions in root coordinates while retaining rotation/scale.
     occupied = []
-    for label, matrix, width in sorted(placements, key=lambda entry: (entry[1][5], entry[1][4])):
+    for label, matrix, width, local_top, local_bottom in sorted(
+            placements, key=lambda entry: (entry[1][5], entry[1][4])):
         corners = [transform_point(matrix, x, y)
-                   for x in (-width / 2 - 4, width / 2 + 4) for y in (-36, 34)]
+                   for x in (-width / 2 - text_scale, width / 2 + text_scale)
+                   for y in (local_top, local_bottom)]
         left, right = min(p[0] for p in corners), max(p[0] for p in corners)
         top, bottom = min(p[1] for p in corners), max(p[1] for p in corners)
         offset = 0.
@@ -668,18 +715,84 @@ def io_port_labels(root):
 
 
 def parameter_annotation(content, show_fingers, show_multiplier):
-    """Keep displayed PDK counts verbatim; never multiply or evaluate them."""
-    return bool((show_fingers and re.match(r'^(?:nf|nfin|fingers?)\s*[:=]', content, re.I))
-                or (show_multiplier and re.match(
-                    r'^(?:m|mult|multiplier|totalM|simM)\s*[:=]', content, re.I)))
+    """Canonicalise displayed counts without evaluating PDK expressions.
+
+    simM is a simulator count, not necessarily the total multiplier. nfin is
+    a fin count, not a finger count. Neither is relabelled as nf or m.
+    """
+    match = re.fullmatch(r'(nf|fingers?|m|mult|multiplier|totalM)\s*[:=]\s*(.+)',
+                         content.strip(), re.I)
+    if match:
+        name, value = match.groups()
+        finger = name.lower() in ('nf', 'finger', 'fingers')
+        if (finger and show_fingers) or (not finger and show_multiplier):
+            return ('nf=' if finger else 'm=') + value.strip()
+    return None
+
+
+def parameter_labels(root, show_fingers, show_multiplier):
+    """Prefer a nearby totalM over its local multiplier in the same column."""
+    selected, totals = {}, []
+    contexts = annotation_contexts(root)
+    for element in root.iter('{%s}text' % SVG):
+        if 'annotate_drawing' not in element.get('class', '').split():
+            continue
+        content = ''.join(element.itertext()).strip()
+        canonical = parameter_annotation(content, show_fingers, show_multiplier)
+        if canonical is not None:
+            selected[element] = canonical
+            if re.match(r'^totalM\s*[:=]', content, re.I):
+                totals.append(element)
+    for element, canonical in list(selected.items()):
+        if not canonical.startswith('m=') or element in totals:
+            continue
+        parent, matrix = contexts[element]
+        x, y, anchor = annotation_text_origin(element, contexts)
+        matches = []
+        for total in totals:
+            other_parent, other_matrix = contexts[total]
+            tx, ty, total_anchor = annotation_text_origin(total, contexts)
+            if (parent is other_parent and anchor == total_anchor
+                    and same_annotation_column(matrix, x, y, other_matrix, tx, ty)):
+                matches.append(total)
+        if len(matches) > 1:
+            raise ValueError('Ambiguous total multiplier annotations in the same column')
+        if matches:
+            del selected[element]
+    return selected
+
+
+def rewrite_parameter(element, content, contexts):
+    """Replace a count while retaining its first glyph's baseline and style."""
+    x, y, anchor = annotation_text_origin(element, contexts)
+    node = element
+    while not (node.text or '').strip():
+        span = next((child for child in node
+                     if child.tag == '{%s}tspan' % SVG and ''.join(child.itertext()).strip()), None)
+        if span is None:
+            break
+        node = span
+    size = effective_font_size(node, contexts)
+    for child in list(element):
+        element.remove(child)
+    element.text = content
+    element.set('x', f'{x:.12g}')
+    element.set('y', f'{y:.12g}')
+    for name in ('dx', 'dy'):
+        element.attrib.pop(name, None)
+    element.set('font-size', f'{size:.12g}')
+    element.set('text-anchor', anchor)
+    add_style(element, f'font-size:{size:.12g}px !important;text-anchor:{anchor} !important')
 
 
 def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
           *, show_instance_number=False, show_instance_name=False, instance_labels=None,
           show_fingers=False, show_multiplier=False, ignore_disabled=False,
-          instance_port_color='#000000'):
+          instance_port_color='#000000', text_scale=1.0):
     if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
+    if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
+        raise ValueError('Text scale must be between 0.25 and 4')
     for name, color in (('I/O port', io_color), ('Instance port', instance_port_color)):
         if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
             raise ValueError(f'{name} colour must be a six-digit hex colour, e.g. #0066A6')
@@ -700,7 +813,9 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
     if root.tag != '{%s}svg' % SVG:
         raise ValueError('Input must be an SVG document')
     io_labels = io_port_labels(root) if io_color != instance_port_color else set()
-    labels = transistor_labels(root) if show_wl else []
+    labels = transistor_labels(root, text_scale) if show_wl else []
+    parameters = parameter_labels(root, show_fingers, show_multiplier)
+    contexts = annotation_contexts(root)
     for parent in list(root.iter()):
         for element in list(parent):
             tag = element.tag.rsplit('}', 1)[-1]
@@ -711,14 +826,15 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
                 content = ''.join(element.itertext()).strip()
                 keep = (bool(classes & KEEP_TEXT)
                         or (is_instance_annotation(classes) and content in selected_labels)
-                        or ('annotate_drawing' in classes and
-                            parameter_annotation(content, show_fingers, show_multiplier))
+                        or element in parameters
                         or ('text_drawing' in classes and bool(RATIO.fullmatch(content))))
             else:
                 continue
             if not keep:
                 parent.remove(element)
                 continue
+            if element in parameters:
+                rewrite_parameter(element, parameters[element], contexts)
             if tag in GEOMETRY:
                 add_style(element, f'stroke-width:{thickness};vector-effect:none')
             if tag == 'text' and 'pin_label' in classes:
@@ -741,6 +857,9 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
 
                 # Cadence's top-level I/O port arrows.
                 add_style(element, f'stroke:{io_color};fill:{io_color}')
+    # Classify ports and resolve original baselines before resizing labels.
+    # Fractions already include text_scale in their layout and bounds.
+    scale_text(root, text_scale)
     root.extend(labels)
     # Use exactly the same text layout for measurement, SVG and PNG.
     prepare_fonts(root)
@@ -754,7 +873,7 @@ DEFAULTS = {
     'io_color': '#000000', 'show_wl': 'true',
     'show_instance_number': 'false', 'show_instance_name': 'false',
     'show_fingers': 'false', 'show_multiplier': 'false',
-    'instance_port_color': '#000000',
+    'instance_port_color': '#000000', 'text_scale': 1.0,
 }
 
 
@@ -821,6 +940,10 @@ def interactive_options(args):
         args.line_width = ask('Wire thickness (SVG units)', DEFAULTS['line_width'], float,
                               lambda v: math.isfinite(v) and v > 0,
                               'Enter a positive finite number.')
+    if args.text_scale is None:
+        args.text_scale = ask('Text scale (0.25–4; 1 = 100%)', DEFAULTS['text_scale'], float,
+                              lambda v: math.isfinite(v) and 0.25 <= v <= 4,
+                              'Enter a number between 0.25 and 4.')
     if args.padding is None:
         args.padding = ask('Crop margin (SVG units)', DEFAULTS['padding'], float,
                            lambda v: math.isfinite(v) and v >= 0,
@@ -880,6 +1003,8 @@ def main(argv=None):
     parser.add_argument('--png', type=Path, help='Output PNG path')
     parser.add_argument('--png-width', type=int, help='PNG width (default: 4400)')
     parser.add_argument('--line-width', type=float, help='Wire thickness (default: 3.5)')
+    parser.add_argument('--text-scale', type=float,
+                        help='Scale all labels from 0.25 to 4; 1 = 100%% (default: 1)')
     parser.add_argument('--padding', type=float, help='Crop margin (default: 32)')
     parser.add_argument('--io-color', help='Top-level I/O arrow and label colour (default: #000000)')
     parser.add_argument('--instance-port-color', help='Instance pin and label colour (default: #000000)')
@@ -926,6 +1051,8 @@ def main(argv=None):
         parser.error('--png-width must be positive')
     if not math.isfinite(args.line_width) or args.line_width <= 0:
         parser.error('--line-width must be a positive finite number')
+    if not math.isfinite(args.text_scale) or not 0.25 <= args.text_scale <= 4:
+        parser.error('--text-scale must be between 0.25 and 4')
     if not math.isfinite(args.padding) or args.padding < 0:
         parser.error('--padding must be a nonnegative finite number')
     if (args.show_instance_number == 'true' or args.show_instance_name == 'true') and args.instance_labels is None:
@@ -947,7 +1074,8 @@ def main(argv=None):
                      show_fingers=args.show_fingers == 'true',
                      show_multiplier=args.show_multiplier == 'true',
                      ignore_disabled=args.ignore_disabled == 'true',
-                     instance_port_color=args.instance_port_color)
+                     instance_port_color=args.instance_port_color,
+                     text_scale=args.text_scale)
         if args.png:
             data = render(tree.getroot(), background='#ffffff', width=args.png_width)
             save_png(args.png, data)

@@ -49,6 +49,8 @@ class ExportOptionRenderingTests(unittest.TestCase):
     def test_finger_and_multiplier_switches_are_independent(self):
         fingers = {'finger-colon', 'finger-equal'}
         multipliers = {'multiplier-m', 'multiplier-total', 'multiplier-sim'}
+        # Nearby m is superseded by totalM; simM is not a total multiplier.
+        selected_multipliers = {'multiplier-total'}
         for show_fingers in (False, True):
             for show_multiplier in (False, True):
                 with self.subTest(fingers=show_fingers, multiplier=show_multiplier):
@@ -57,17 +59,15 @@ class ExportOptionRenderingTests(unittest.TestCase):
                                           show_multiplier=show_multiplier).getroot()
                     ids = {element.get('id') for element in root.iter()}
                     self.assertEqual(ids & fingers, fingers if show_fingers else set())
-                    self.assertEqual(ids & multipliers, multipliers if show_multiplier else set())
+                    self.assertEqual(ids & multipliers, selected_multipliers if show_multiplier else set())
                     self.assertNotIn('unrelated', ids)
                     kept = {element.get('id'): ''.join(element.itertext()) for element in root.iter()
                             if element.get('id') in fingers | multipliers}
                     if show_fingers:
-                        self.assertEqual(kept['finger-colon'], 'fingers:1')
+                        self.assertEqual(kept['finger-colon'], 'nf=1')
                         self.assertEqual(kept['finger-equal'], 'nf=2')
                     if show_multiplier:
-                        self.assertEqual(kept['multiplier-m'], 'm=4')
-                        self.assertEqual(kept['multiplier-total'], 'totalM:8')
-                        self.assertEqual(kept['multiplier-sim'], 'simM=8')
+                        self.assertEqual(kept['multiplier-total'], 'm=8')
 
     def test_port_colours_are_independent_for_all_anchor_directions(self):
         instance_color, io_color = '#1155CC', '#CC5511'
@@ -107,7 +107,7 @@ class ExportOptionRenderingTests(unittest.TestCase):
                 renderer.main([str(FIXTURE), '--png', str(output), '--png-width', '600',
                                '--show-wl', 'false', '--show-fingers', 'true',
                                '--show-multiplier', 'true', '--instance-port-color', '#1155CC',
-                               '--io-color', '#CC5511'])
+                               '--io-color', '#CC5511', '--text-scale', '0.8'])
             with Image.open(output) as image:
                 self.assertEqual(image.width, 600)
                 self.assertGreater(image.height, 0)

@@ -25,6 +25,7 @@ unless(boundp('Sch2PNGOptions)
 )
 ; Migrate an existing session without overwriting its I/O colour preference.
 unless(Sch2PNGOptions['instanceColor] Sch2PNGOptions['instanceColor] = "#000000")
+unless(Sch2PNGOptions['textScale] Sch2PNGOptions['textScale] = 100.0)
 unless(boundp('Sch2PNGJobs) Sch2PNGJobs = makeTable('Sch2PNGJobs nil))
 unless(boundp('Sch2PNGBusy) Sch2PNGBusy = makeTable('Sch2PNGBusy nil))
 unless(boundp('Sch2PNGJobInputs) Sch2PNGJobInputs = makeTable('Sch2PNGJobInputs nil))
@@ -34,7 +35,7 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 4
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 5
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
     ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
@@ -45,7 +46,7 @@ unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 4
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 4
+  Sch2PNGUIRevision = 5
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -132,8 +133,9 @@ procedure(Sch2PNGStart(svg png labels jobDir)
     cmd = strcat("exec "
       Sch2PNGQuote(Sch2PNGPython) " " Sch2PNGQuote(Sch2PNGScript)
       " " Sch2PNGQuote(svg) " --png " Sch2PNGQuote(png)
-      sprintf(nil " --png-width %d --padding %d --line-width %g"
-        Sch2PNGOptions['pixels] Sch2PNGOptions['margin] Sch2PNGOptions['stroke])
+      sprintf(nil " --png-width %d --padding %d --line-width %g --text-scale %g"
+        Sch2PNGOptions['pixels] Sch2PNGOptions['margin] Sch2PNGOptions['stroke]
+        Sch2PNGOptions['textScale] / 100.0)
       " --io-color " Sch2PNGQuote(Sch2PNGOptions['color])
       " --instance-port-color " Sch2PNGQuote(Sch2PNGOptions['instanceColor])
       " --show-wl " if(Sch2PNGOptions['fractions] then "true" else "false")
@@ -205,6 +207,65 @@ procedure(Sch2PNGIsDisabled(inst)
   inst~>nlAction == "ignore"
 )
 
+; Only call this on the private export copy. Refresh connectivity before
+; examining net ownership, and stop rather than prune using stale data.
+procedure(Sch2PNGExtractConnections(cv)
+  schExtractConn(cv)
+  unless(dbIsConnCurrent(cv)
+    error("Sch2PNG: Cannot refresh connectivity in the temporary export copy.\n")
+  )
+)
+
+; Remember figures, not net IDs/names: extraction can rebuild or rename nets.
+; Existing unrelated floating wires must not be removed by this option.
+procedure(Sch2PNGDisabledNetFigures(cv)
+  let((affected)
+    affected = makeTable('Sch2PNGAffectedFigures nil)
+    foreach(inst cv~>instances
+      when(Sch2PNGIsDisabled(inst)
+        foreach(instTerm inst~>instTerms
+          when(instTerm~>net
+            foreach(fig instTerm~>net~>figs affected[fig] = t)
+          )
+        )
+      )
+    )
+    affected
+  )
+)
+
+; A live instance terminal or a top-level I/O terminal keeps the entire net.
+; This deliberately preserves dangling branches of a still-connected net.
+procedure(Sch2PNGRemoveOrphanNets(cv affected)
+  let((orphans count figs)
+    orphans = setof(net cv~>nets
+      !(net~>instTerms || net~>term) &&
+      exists(fig net~>figs affected[fig]))
+    count = 0
+    foreach(net orphans
+      when(dbIsId(net)
+        ; Snapshot the figures before deletion. Removing a parent wire may
+        ; also delete its attached label, so skip IDs already freed by it.
+        figs = net~>figs
+        foreach(fig figs
+          when(dbIsId(fig)
+            unless(dbDeleteObject(fig)
+              error("Sch2PNG: Could not remove an orphan wire from the export copy.\n")
+            )
+          )
+        )
+        when(dbIsId(net)
+          unless(dbDeleteObject(net)
+            error("Sch2PNG: Could not remove an orphan net from the export copy.\n")
+          )
+        )
+        count = count + 1
+      )
+    )
+    count
+  )
+)
+
 procedure(Sch2PNGExportSVGWindow(win path)
   schExportSVG(
     ?windowId        win
@@ -220,9 +281,9 @@ procedure(Sch2PNGExportSVGWindow(win path)
 
 ; A new window on the original view would still share its database. Make a
 ; genuinely separate temporary cell before deleting anything. Only the copy
-; is edited/saved; connected wires are deliberately preserved.
+; is edited/saved; nets orphaned by removal are cleaned from the copy.
 procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
-  let((lib cell view copyCV copyWin copied owned ok count leaf cellObj)
+  let((lib cell view copyCV copyWin copied owned ok count leaf cellObj affected removedNets)
     if(Sch2PNGOptions['ignoreDisabled] &&
        exists(inst cv~>instances Sch2PNGIsDisabled(inst)) then
       lib = cv~>libName
@@ -243,6 +304,8 @@ procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
             error("Sch2PNG: Cannot create a separate export copy. The source library must be writable.\n")
           )
           owned = t
+          Sch2PNGExtractConnections(copyCV)
+          affected = Sch2PNGDisabledNetFigures(copyCV)
           count = 0
           foreach(inst copyCV~>instances
             when(Sch2PNGIsDisabled(inst)
@@ -255,6 +318,8 @@ procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
           unless(count > 0 && !exists(inst copyCV~>instances Sch2PNGIsDisabled(inst))
             error("Sch2PNG: Could not verify disabled-instance removal in the export copy.\n")
           )
+          Sch2PNGExtractConnections(copyCV)
+          removedNets = Sch2PNGRemoveOrphanNets(copyCV affected)
           when(labels Sch2PNGWriteLabels(copyCV labels))
           unless(dbSave(copyCV)
             error("Sch2PNG: Cannot save the temporary export copy.\n")
@@ -274,7 +339,8 @@ procedure(Sch2PNGExportSnapshot(win cv path labels jobDir)
           )
           when(copied~>bBox hiZoomIn(copyWin copied~>bBox))
           ok = Sch2PNGExportSVGWindow(copyWin path)
-          printf("Sch2PNG: Omitted %d instance(s) with nlAction=ignore; wires retained.\n" count)
+          printf("Sch2PNG: Omitted %d instance(s) with nlAction=ignore; removed %d orphan net(s).\n"
+            count removedNets)
         )
         progn(
           when(copyWin errset(hiCloseWindow(copyWin) t))
@@ -502,6 +568,7 @@ procedure(Sch2PNGApplySettings()
     if(f->pixels->value && f->pixels->value > 0 &&
        f->margin->value && f->margin->value >= 0 &&
        f->stroke->value && f->stroke->value > 0 &&
+       f->textScale->value && f->textScale->value >= 25 && f->textScale->value <= 400 &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->pinColor->value) &&
        pcreMatchp("^#[0-9a-fA-F]{6}$" f->instanceColor->value) &&
        f->pythonExe->value != "" &&
@@ -512,6 +579,7 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['pixels] = f->pixels->value
       Sch2PNGOptions['margin] = f->margin->value
       Sch2PNGOptions['stroke] = f->stroke->value
+      Sch2PNGOptions['textScale] = f->textScale->value
       Sch2PNGOptions['color] = f->pinColor->value
       Sch2PNGOptions['instanceColor] = f->instanceColor->value
       Sch2PNGOptions['fractions] = f->fractions->value
@@ -530,7 +598,7 @@ procedure(Sch2PNGApplySettings()
       hiSetCallbackStatus(f nil)
       Sch2PNGMessage(strcat("Choose a folder or leave it blank for the project default.\n"
         "Use a base filename without directory separators; blank uses library/cell/view.\n"
-        "Check widths, padding, both port colours, Python executable and optional font file.\n"
+        "Check widths, padding, text scale (25-400%), both port colours, Python and font file.\n"
         "See the CIW for folder errors.") t)
       nil
     )
@@ -555,12 +623,13 @@ procedure(Sch2PNGSettings()
         hiCreateIntField(?name 'pixels ?prompt "PNG width (pixels)" ?value 4400)
         hiCreateIntField(?name 'margin ?prompt "Padding (SVG units)" ?value 32)
         hiCreateFloatField(?name 'stroke ?prompt "Line width (SVG units)" ?value 3.5)
+        hiCreateFloatField(?name 'textScale ?prompt "Text scale (25-400%)" ?value 100.0)
         hiCreateStringField(?name 'pinColor ?prompt "I/O port colour (#RRGGBB)" ?value "#000000")
         hiCreateStringField(?name 'instanceColor ?prompt "Instance port colour (#RRGGBB)" ?value "#000000")
         hiCreateBooleanButton(?name 'fractions ?buttonText "Include W/L" ?value t)
         hiCreateBooleanButton(?name 'fingers ?buttonText "Include finger count (nf)" ?value nil)
-        hiCreateBooleanButton(?name 'multiplier ?buttonText "Include multiplier (m)" ?value nil)
-        hiCreateBooleanButton(?name 'ignoreDisabled ?buttonText "Ignore commented/disabled instances" ?value nil)
+        hiCreateBooleanButton(?name 'multiplier ?buttonText "Include total multiplier (m)" ?value nil)
+        hiCreateBooleanButton(?name 'ignoreDisabled ?buttonText "Ignore disabled instances and orphan nets" ?value nil)
         hiCreateBooleanButton(?name 'instanceNumber ?buttonText "Include instance number (M0/I3)" ?value nil)
         hiCreateBooleanButton(?name 'instanceName ?buttonText "Include instance name (cell/model)" ?value nil)
         hiCreateStringField(?name 'fontFile ?prompt "Font file (blank = automatic)" ?value "")
@@ -579,6 +648,7 @@ procedure(Sch2PNGSettings()
     Sch2PNGConfigForm->pixels->value = Sch2PNGOptions['pixels]
     Sch2PNGConfigForm->margin->value = Sch2PNGOptions['margin]
     Sch2PNGConfigForm->stroke->value = Sch2PNGOptions['stroke]
+    Sch2PNGConfigForm->textScale->value = Sch2PNGOptions['textScale]
     Sch2PNGConfigForm->pinColor->value = Sch2PNGOptions['color]
     Sch2PNGConfigForm->instanceColor->value = Sch2PNGOptions['instanceColor]
     Sch2PNGConfigForm->fractions->value = Sch2PNGOptions['fractions]
