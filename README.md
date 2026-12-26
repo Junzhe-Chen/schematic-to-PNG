@@ -1,36 +1,32 @@
 # Sch2PNG
 
-Turn Cadence Virtuoso schematics into clean, high-resolution PNGs for reports and presentations. Export from a SKILL menu, with Python handling rendering, cropping and annotation placement. Choose W/L, finger and multiplier labels, customise colours and text size, and export with a white or transparent background.
+Turn Cadence Virtuoso schematics into clean, high-resolution PNGs for reports and presentations. Export from a SKILL menu, with Python handling rendering, cropping and annotation placement. Choose W/L, finger and multiplier annotations or resistor and capacitor values, customise colours and text size, and export with a white or transparent background.
 
-Use **Show export** and **Show Virtuoso** to jump between aligned views in this README.
+Click an image to view it full size.
 
-[Amplifier](#amplifier-in-virtuoso) · [Current generator](#current-generator-in-virtuoso)
+### Two-stage amplifier
 
-### Amplifier in Virtuoso
+| Virtuoso | Sch2PNG export |
+| :---: | :---: |
+| <a href="docs/images/two-stage-before-aligned.svg"><img src="docs/images/two-stage-before-aligned.svg" alt="Two-stage amplifier in Virtuoso" width="600"></a> | <a href="docs/images/two-stage-after-aligned.svg"><img src="docs/images/two-stage-after-aligned.svg" alt="Two-stage amplifier exported by Sch2PNG" width="600"></a> |
 
-[**Show export →**](#amplifier-export)
+### Folded cascode amplifier
 
-[![Amplifier in Virtuoso](docs/images/amplifier-before-aligned.svg)](#amplifier-export)
+| Virtuoso | Sch2PNG export |
+| :---: | :---: |
+| <a href="docs/images/amplifier-before-aligned.svg"><img src="docs/images/amplifier-before-aligned.svg" alt="Folded cascode amplifier in Virtuoso" width="600"></a> | <a href="docs/images/amplifier-after-aligned.svg"><img src="docs/images/amplifier-after-aligned.svg" alt="Folded cascode amplifier exported by Sch2PNG" width="600"></a> |
 
-### Amplifier export
+### LDO
 
-[**← Show Virtuoso**](#amplifier-in-virtuoso)
+| Virtuoso | Sch2PNG export |
+| :---: | :---: |
+| <a href="docs/images/ldo-before-aligned.svg"><img src="docs/images/ldo-before-aligned.svg" alt="LDO in Virtuoso" width="600"></a> | <a href="docs/images/ldo-after-aligned.svg"><img src="docs/images/ldo-after-aligned.svg" alt="LDO exported by Sch2PNG" width="600"></a> |
 
-[![Amplifier exported with signal ports attached and power ports excluded](docs/images/amplifier-after-aligned.svg)](#amplifier-in-virtuoso)
+### Bandgap reference
 
-**Show ports on the node** and **Ignore power port** enabled.
-
-### Current generator in Virtuoso
-
-[**Show export →**](#current-generator-export)
-
-[![Current generator in Virtuoso](docs/images/current-generator-before-aligned.svg)](#current-generator-export)
-
-### Current generator export
-
-[**← Show Virtuoso**](#current-generator-in-virtuoso)
-
-[![Current generator exported by Sch2PNG](docs/images/current-generator-after-aligned.svg)](#current-generator-in-virtuoso)
+| Virtuoso | Sch2PNG export |
+| :---: | :---: |
+| <a href="docs/images/bandgap-before-aligned.svg"><img src="docs/images/bandgap-before-aligned.svg" alt="Bandgap reference in Virtuoso" width="600"></a> | <a href="docs/images/bandgap-after-aligned.svg"><img src="docs/images/bandgap-after-aligned.svg" alt="Bandgap reference exported by Sch2PNG" width="600"></a> |
 
 <details>
 <summary>Settings in Virtuoso</summary>
