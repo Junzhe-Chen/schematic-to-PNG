@@ -6,7 +6,8 @@ Interactive: python3 Sch2PNG.py
 Command line: python3 Sch2PNG.py input.svg --output circuit.svg --png circuit.png
 
 Without an input file, prompts collect the file and export options.
-Press Enter to accept defaults. Defaults: W/L enabled, black I/O, padding 32, PNG beside the input with
+Press Enter to accept defaults. Defaults: W/L enabled, blue annotations, vermilion I/O arrows,
+dark port names, padding 32, PNG beside the input with
 the same base name. Use --output for an SVG copy or --stdout for XML output.
 
 Use --show-wl true or --show-wl false to select W/L visibility.
@@ -17,6 +18,7 @@ Transistor labels are upright vertical W-over-L fractions with no units displaye
 W/L, nf and m stay upright when components are rotated or mirrored.
 Values are converted to micrometres; instance multiplicity is not applied.
 Finger and total multiplier annotations become nf= and m= without changing W/L values.
+Use --hide-body true to hide recognized MOSFET body connections in the drawing.
 Annotations move locally to reduce overlap with the drawing and each other.
 Use --optimize-annotations false to retain the previous annotation placement.
 Use --text-scale 0.25..4 to resize labels (default: 1).
@@ -45,6 +47,10 @@ import xml.etree.ElementTree as ET
 
 SVG = 'http://www.w3.org/2000/svg'
 ET.register_namespace('', SVG)
+# Okabe–Ito accents on white; neutral text remains legible in greyscale.
+ANNOTATION_COLOR = '#0072B2'
+IO_COLOR = '#D55E00'
+PORT_COLOR = '#222222'
 GEOMETRY = {'circle', 'ellipse', 'line', 'path', 'polygon', 'polyline', 'rect'}
 KEEP_GEOMETRY = {'device_drawing', 'instance_drawing', 'pin_drawing',
                  'wire_drawing', 'annotate_drawing9'}
@@ -595,7 +601,7 @@ def same_annotation_column(matrix, x, y, other_matrix, other_x, other_y):
     return math.isclose(along, 0., abs_tol=1e-6) and abs(across) <= 30 + 1e-6
 
 
-def transistor_labels(root, text_scale=1.0, *, annotation_color='#222222',
+def transistor_labels(root, text_scale=1.0, *, annotation_color=ANNOTATION_COLOR,
                       bold_annotations=False, annotation_background=True,
                       avoid_collisions=True, source_pairs=None):
     """Build upright W/L fractions at their transformed source positions.
@@ -1215,13 +1221,470 @@ def optimize_annotation_positions(root, labels, parameters, groups, text_scale, 
             element.set('data-annotation-group', str(index))
 
 
-def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
+def body_line_segments(element, matrix):
+    """Read straight SVG segments; leave curves and unsupported syntax alone."""
+    tag = element.tag.rsplit('}', 1)[-1]
+    segments = []
+    if tag == 'line':
+        values = [float(element.get(name, '0')) for name in ('x1', 'y1', 'x2', 'y2')]
+        segments = [(values[:2], values[2:])]
+    elif tag in ('polyline', 'polygon'):
+        value = element.get('points', '')
+        values = re.findall(NUMBER, value)
+        if re.sub(NUMBER, '', value).strip(' ,\t\r\n') or len(values) % 2:
+            return []
+        points = list(zip(map(float, values[::2]), map(float, values[1::2])))
+        segments = list(zip(points, points[1:]))
+        if tag == 'polygon' and len(points) > 2:
+            segments.append((points[-1], points[0]))
+    elif tag == 'path':
+        value = element.get('d', '')
+        token_pattern = rf'[MmLlHhVvZz]|{NUMBER}'
+        if re.sub(token_pattern, '', value).strip(' ,\t\r\n'):
+            return []
+        tokens = re.findall(token_pattern, value)
+        if not tokens or tokens[0] not in ('M', 'm'):
+            return []
+        index, command, current, start = 0, None, (0., 0.), None
+        try:
+            while index < len(tokens):
+                if tokens[index].isalpha():
+                    command = tokens[index]; index += 1
+                    if command.upper() == 'Z':
+                        if start is None:
+                            return []
+                        segments.append((current, start)); current = start; command = None
+                        continue
+                if command is None:
+                    return []
+                count = 1 if command.upper() in ('H', 'V') else 2
+                values = list(map(float, tokens[index:index + count]))
+                if len(values) != count:
+                    return []
+                index += count
+                relative = command.islower()
+                if command.upper() == 'H':
+                    point = (values[0] + (current[0] if relative else 0), current[1])
+                elif command.upper() == 'V':
+                    point = (current[0], values[0] + (current[1] if relative else 0))
+                else:
+                    point = tuple(values[i] + (current[i] if relative else 0) for i in (0, 1))
+                if command.upper() == 'M':
+                    start = point; command = 'l' if relative else 'L'
+                else:
+                    segments.append((current, point))
+                current = point
+        except (ValueError, IndexError):
+            return []
+    return [(transform_point(matrix, *a), transform_point(matrix, *b))
+            for a, b in segments if a != b]
+
+
+def body_point_on_segment(point, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = dx*dx + dy*dy
+    if length < 1e-18:
+        return None
+    fraction = ((point[0] - a[0])*dx + (point[1] - a[1])*dy) / length
+    if (-1e-7 <= fraction <= 1 + 1e-7 and
+            math.hypot(point[0] - a[0] - fraction*dx,
+                       point[1] - a[1] - fraction*dy) <= 1e-5):
+        return max(0., min(1., fraction))
+    return None
+
+
+def body_segment_box_distance(a, b, box):
+    """Distance from a physical wire segment to a measured text box."""
+    low, high = 0., 1.
+    for index in (0, 1):
+        delta = b[index] - a[index]
+        if abs(delta) < 1e-12:
+            if not box[index] <= a[index] <= box[index + 2]:
+                low = 2.; break
+        else:
+            limits = sorted(((box[index] - a[index])/delta, (box[index + 2] - a[index])/delta))
+            low, high = max(low, limits[0]), min(high, limits[1])
+    if low <= high:
+        return 0.
+    def point_box(p):
+        return math.hypot(max(box[0] - p[0], p[0] - box[2], 0.),
+                          max(box[1] - p[1], p[1] - box[3], 0.))
+    distances = [point_box(a), point_box(b)]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = dx*dx + dy*dy
+    for x in (box[0], box[2]):
+        for y in (box[1], box[3]):
+            t = max(0., min(1., ((x-a[0])*dx + (y-a[1])*dy) / length)) if length else 0.
+            distances.append(math.hypot(x-a[0]-t*dx, y-a[1]-t*dy))
+    return min(distances)
+
+
+def hide_mos_body_connections(root):
+    """Hide recognized four-pin MOS body branches without guessing net names.
+
+    The canonical Cadence MOS skeleton is matched in affine drawing coordinates.
+    Curved/custom symbols and ambiguous connections remain unchanged.
+    """
+    contexts = annotation_contexts(root)
+    key = lambda p: (round(p[0], 6), round(p[1], 6))
+    add = lambda a, b, factor=1.: (a[0] + b[0]*factor, a[1] + b[1]*factor)
+    edge_key = lambda a, b: frozenset((key(a), key(b)))
+    drawings, wire_segments, pin_records, junctions = [], [], [], []
+    unknown_wires = False
+    lookup, endpoints, pins = {}, {}, {}
+    for element, (_, matrix) in contexts.items():
+        classes = set(element.get('class', '').split())
+        tag = element.tag.rsplit('}', 1)[-1]
+        if classes & {'device_drawing', 'wire_drawing'}:
+            segments = body_line_segments(element, matrix)
+            if 'wire_drawing' in classes and tag in ('path', 'polyline', 'polygon') and not segments:
+                unknown_wires = True
+            for index, (a, b) in enumerate(segments):
+                record = (element, index, key(a), key(b))
+                if 'device_drawing' in classes:
+                    drawings.append(record)
+                    lookup.setdefault(edge_key(a, b), []).append(record)
+                    endpoints.setdefault(key(a), []).append(record)
+                    endpoints.setdefault(key(b), []).append(record)
+                else:
+                    wire_segments.append(record)
+        if 'pin_drawing' in classes:
+            point, extra = None, []
+            if tag == 'rect':
+                point = (float(element.get('x', '0')) + float(element.get('width', '0'))/2,
+                         float(element.get('y', '0')) + float(element.get('height', '0'))/2)
+            elif tag == 'circle':
+                point = (float(element.get('cx', '0')), float(element.get('cy', '0')))
+            elif tag == 'polygon':
+                points = body_line_segments(element, IDENTITY)
+                extra = [p for pair in points for p in pair]
+                if extra:
+                    point = ((min(p[0] for p in extra) + max(p[0] for p in extra))/2,
+                             (min(p[1] for p in extra) + max(p[1] for p in extra))/2)
+            if point is not None:
+                center = key(transform_point(matrix, *point))
+                pin_records.append((element, center, [key(transform_point(matrix, *p)) for p in extra]))
+                pins.setdefault(center, []).append(element)
+        if 'wire_drawing' in classes and tag == 'circle':
+            junctions.append((element, key(transform_point(matrix, float(element.get('cx', '0')),
+                                                           float(element.get('cy', '0'))))))
+    bodies = {}
+    for channel in drawings:
+        _, _, p, q = channel
+        center = ((p[0] + q[0])/2, (p[1] + q[1])/2)
+        vertical = (q[0] - p[0], q[1] - p[1])
+        for body in endpoints.get(key(center), []):
+            tip = body[3] if body[2] == key(center) else body[2]
+            outward = (tip[0] - center[0], tip[1] - center[1])
+            if abs(outward[0]*vertical[1] - outward[1]*vertical[0]) < 1e-8:
+                continue
+            pattern = [(p, add(p, outward)), (q, add(q, outward)),
+                       (add(p, outward), add(add(p, outward), vertical, -.5)),
+                       (add(q, outward), add(add(q, outward), vertical, .5)),
+                       (add(p, outward, -.25), add(q, outward, -.25))]
+            terminals = [tip, add(tip, vertical, -1), add(tip, vertical), add(center, outward, -1)]
+            if (all(len(lookup.get(edge_key(a, b), [])) == 1 for a, b in pattern)
+                    and all(key(point) in pins for point in terminals)
+                    and len(lookup[edge_key(body[2], body[3])]) == 1):
+                bodies[(body[0], body[1])] = tip
+    if not bodies:
+        return 0
+    body_points = set(bodies.values())
+    # Coincident pin markers may belong to another instance; preserve them.
+    removed_pins = {element for point in body_points if len(pins[point]) == 1
+                    for element in pins[point]}
+    protected = {point for element, center, extra in pin_records if element not in removed_pins
+                 for point in [center, *extra]}
+    split_points = protected | body_points | {point for _, point in junctions}
+    split_points.update(point for _, _, a, b in wire_segments for point in (a, b))
+    edges, adjacency = [], {}
+    for element, index, a, b in wire_segments:
+        points = sorted((t, point) for point in split_points
+                        if (t := body_point_on_segment(point, a, b)) is not None)
+        for (_, start), (_, end) in zip(points, points[1:]):
+            if start == end:
+                continue
+            edge = len(edges); edges.append((element, index, start, end))
+            adjacency.setdefault(start, []).append(edge)
+            adjacency.setdefault(end, []).append(edge)
+    removed_edges = set()
+    # An unsupported curved wire may create an otherwise invisible junction.
+    for seed in (() if unknown_wires else body_points):
+        if seed in protected or len(adjacency.get(seed, [])) != 1:
+            continue
+        node, previous = seed, None
+        while True:
+            choices = [edge for edge in adjacency.get(node, []) if edge != previous]
+            if len(choices) != 1 or choices[0] in removed_edges:
+                break
+            edge = choices[0]; removed_edges.add(edge)
+            _, _, a, b = edges[edge]; node = b if node == a else a
+            if node in protected or len(adjacency[node]) != 2:
+                break
+            previous = edge
+    remove = set(removed_pins)
+    labels = [element for element in contexts
+              if element.tag.rsplit('}', 1)[-1] == 'text'
+              and 'wire_label' in element.get('class', '').split()]
+    if removed_edges and labels:
+        boxes = parameter_bounds(root, labels, False)
+        for element, box in zip(labels, boxes):
+            distances = [(body_segment_box_distance(a, b, box), index in removed_edges)
+                         for index, (_, _, a, b) in enumerate(edges)]
+            hidden = min((distance for distance, removed in distances if removed), default=math.inf)
+            visible = min((distance for distance, removed in distances if not removed), default=math.inf)
+            matrix = contexts[element][1]
+            size = effective_font_size(element, contexts) * max(math.hypot(*matrix[:2]), math.hypot(*matrix[2:4]))
+            if hidden <= size and hidden + 1e-6 < visible:
+                remove.add(element)
+    pin_labels = [element for element in contexts
+                  if element.tag.rsplit('}', 1)[-1] == 'text'
+                  and 'pin_label' in element.get('class', '').split()]
+    for element, box in zip(pin_labels, parameter_bounds(root, pin_labels, False)):
+        hidden = min(body_segment_box_distance(point, point, box) for point in body_points)
+        visible = min((body_segment_box_distance(point, point, box) for point in protected), default=math.inf)
+        matrix = contexts[element][1]
+        size = effective_font_size(element, contexts) * max(math.hypot(*matrix[:2]), math.hypot(*matrix[2:4]))
+        if hidden <= size*.75 and hidden + 1e-6 < visible:
+            remove.add(element)
+    for element, point in junctions:
+        attached = adjacency.get(point, [])
+        if (point not in protected and
+                (point in body_points or any(edge in removed_edges for edge in attached))
+                and sum(edge not in removed_edges for edge in attached) <= 2):
+            remove.add(element)
+    changed = {element for element, _ in bodies}
+    changed.update(edges[index][0] for index in removed_edges)
+    for element in changed:
+        matrix = contexts[element][1]
+        if any(record[0] is element for record in wire_segments):
+            remaining = [(a, b) for index, (owner, _, a, b) in enumerate(edges)
+                         if owner is element and index not in removed_edges]
+        else:
+            remaining = [(a, b) for owner, index, a, b in drawings
+                         if owner is element and (owner, index) not in bodies]
+        if not remaining:
+            remove.add(element); continue
+        inverse = inverse_matrix(matrix)
+        values = [(transform_point(inverse, *a), transform_point(inverse, *b)) for a, b in remaining]
+        if element.tag.rsplit('}', 1)[-1] == 'line' and len(values) == 1:
+            a, b = values[0]
+            for name, value in zip(('x1', 'y1', 'x2', 'y2'), (*a, *b)):
+                element.set(name, f'{value:.12g}')
+            continue
+        element.tag = '{%s}path' % SVG
+        for attribute in ('x1', 'y1', 'x2', 'y2', 'points'):
+            element.attrib.pop(attribute, None)
+        element.set('d', ' '.join(f'M {a[0]:.12g} {a[1]:.12g} L {b[0]:.12g} {b[1]:.12g}' for a, b in values))
+    for element in remove:
+        contexts[element][0].remove(element)
+    return len(bodies)
+
+
+def remove_wire_artifacts(root):
+    """Clean physical wire remnants in a database-filtered SVG snapshot.
+
+    Pinless wire islands are removed even when a net label survives. Direct
+    pin-to-open-end connections remain; unlabelled branch tails are pruned
+    only when they reach a junction before any surviving pin or named anchor.
+    Crossing interiors only join at a dot/pin. Unknown wire geometry is kept.
+    """
+    from collections import defaultdict
+
+    contexts = annotation_contexts(root)
+    key = lambda point: (round(point[0], 6), round(point[1], 6))
+    segments, dots, labels, terminals = [], [], [], set()
+    for element, (_, matrix) in contexts.items():
+        classes = set(element.get('class', '').split())
+        tag = element.tag.rsplit('}', 1)[-1]
+        if 'wire_drawing' in classes and tag in GEOMETRY:
+            if tag == 'circle':
+                point = transform_point(matrix, float(element.get('cx', '0')),
+                                        float(element.get('cy', '0')))
+                dots.append((element, key(point)))
+            else:
+                pieces = body_line_segments(element, matrix)
+                if not pieces:
+                    # A curve may connect to another parent group's wires.
+                    # Without its topology, even component isolation is unsafe.
+                    return 0
+                segments.extend((element, index, key(a), key(b))
+                                for index, (a, b) in enumerate(pieces))
+        if tag == 'text' and 'wire_label' in classes:
+            labels.append(element)
+        if classes & {'pin_drawing', 'annotate_drawing9'} and tag in GEOMETRY:
+            points = []
+            if tag == 'rect':
+                points = [(float(element.get('x', '0')) + float(element.get('width', '0')) / 2,
+                           float(element.get('y', '0')) + float(element.get('height', '0')) / 2)]
+            elif tag in ('circle', 'ellipse'):
+                points = [(float(element.get('cx', '0')), float(element.get('cy', '0')))]
+            else:
+                pieces = body_line_segments(element, IDENTITY)
+                points = [point for pair in pieces for point in pair]
+                points.extend(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in pieces)
+                if points:
+                    points.append(((min(p[0] for p in points) + max(p[0] for p in points)) / 2,
+                                   (min(p[1] for p in points) + max(p[1] for p in points)) / 2))
+            if not points:
+                return 0
+            terminals.update(key(transform_point(matrix, *point)) for point in points)
+
+    # Font boxes account for inherited size, text anchors and transforms.
+    # Labels protect named pin-connected stubs, not isolated wire islands.
+    label_matches, named_points = {}, set()
+    boxes = parameter_bounds(root, labels, False) if labels else []
+    for element, box in zip(labels, boxes):
+        if not segments:
+            break
+        distances = [body_segment_box_distance(a, b, box) for _, _, a, b in segments]
+        nearest = min(distances)
+        matrix = contexts[element][1]
+        size = effective_font_size(element, contexts) * max(math.hypot(*matrix[:2]),
+                                                            math.hypot(*matrix[2:4]))
+        if nearest > size:
+            continue
+        x, y, _ = annotation_text_origin(element, contexts)
+        origin = transform_point(matrix, x, y)
+        matches = []
+        for index, distance in enumerate(distances):
+            if distance > nearest + 1e-6:
+                continue
+            _, _, a, b = segments[index]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = dx*dx + dy*dy
+            if not length:
+                continue
+            fraction = max(0., min(1., ((origin[0]-a[0])*dx + (origin[1]-a[1])*dy) / length))
+            point = key((a[0] + fraction*dx, a[1] + fraction*dy))
+            matches.append((index, point))
+            named_points.add(point)
+        label_matches[element] = matches
+
+    split_points = terminals | named_points | {point for _, point in dots}
+    split_points.update(point for _, _, a, b in segments for point in (a, b))
+    edges, adjacency, source_edges = [], defaultdict(list), defaultdict(list)
+    for source, (element, index, a, b) in enumerate(segments):
+        points = sorted((fraction, point) for point in split_points
+                        if (fraction := body_point_on_segment(point, a, b)) is not None)
+        for (_, start), (_, finish) in zip(points, points[1:]):
+            if start == finish:
+                continue
+            edge = len(edges)
+            edges.append((element, source, start, finish))
+            adjacency[start].append(edge)
+            adjacency[finish].append(edge)
+            source_edges[source].append(edge)
+
+    removed, visited = set(), set()
+    for start in adjacency:
+        if start in visited:
+            continue
+        pending, nodes, component = [start], set(), set()
+        while pending:
+            node = pending.pop()
+            if node in nodes:
+                continue
+            nodes.add(node)
+            for edge in adjacency[node]:
+                component.add(edge)
+                _, _, a, b = edges[edge]
+                pending.append(b if a == node else a)
+        visited.update(nodes)
+        if not nodes & terminals:
+            removed.update(component)
+
+    protected = terminals | named_points
+    while True:
+        # Work in synchronous waves: removing short orphan branches can expose
+        # a longer tail on the next wave. Parallel duplicate segments count as
+        # one physical branch, but all their SVG edges are removed together.
+        live = {}
+        for node, attached in adjacency.items():
+            neighbors = defaultdict(list)
+            for edge in attached:
+                if edge not in removed:
+                    _, _, a, b = edges[edge]
+                    neighbors[b if node == a else a].append(edge)
+            live[node] = neighbors
+        wave = set()
+        for start, neighbors in live.items():
+            if start in protected or len(neighbors) != 1:
+                continue
+            node, previous, candidate = start, None, []
+            while True:
+                options = [(point, attached) for point, attached in live[node].items()
+                           if point != previous]
+                if len(options) != 1:
+                    break
+                next_node, attached = options[0]
+                candidate.extend(attached)
+                previous, node = node, next_node
+                # A named stub is intentional. At an active pin, two wire
+                # directions plus the pin form a real branch junction; an
+                # otherwise open wire ending directly at that pin stays.
+                if node in named_points:
+                    break
+                branches = len(live[node]) + (1 if node in terminals else 0)
+                if branches >= 3:
+                    wave.update(candidate)
+                    break
+                if node in terminals or len(live[node]) != 2:
+                    break
+        if not wave:
+            break
+        removed.update(wave)
+
+    remove = set()
+    for element, matches in label_matches.items():
+        attached = [edge for source, _ in matches for edge in source_edges[source]]
+        if attached and all(edge in removed for edge in attached):
+            remove.add(element)
+    for element, point in dots:
+        directions = set()
+        for edge in adjacency.get(point, []):
+            if edge in removed:
+                continue
+            _, _, a, b = edges[edge]
+            endpoint = b if a == point else a
+            dx, dy = endpoint[0] - point[0], endpoint[1] - point[1]
+            length = math.hypot(dx, dy)
+            if length:
+                directions.add((round(dx / length, 6), round(dy / length, 6)))
+        # A surviving symbol pin is an additional terminal at a wire midpoint.
+        branches = len(directions) + (1 if point in terminals else 0)
+        if branches < 3:
+            remove.add(element)
+
+    changed = {edges[edge][0] for edge in removed}
+    rewritten = 0
+    for element in changed:
+        remaining = [(a, b) for edge, (owner, _, a, b) in enumerate(edges)
+                     if owner is element and edge not in removed]
+        if not remaining:
+            remove.add(element)
+            continue
+        inverse = inverse_matrix(contexts[element][1])
+        pieces = [(transform_point(inverse, *a), transform_point(inverse, *b))
+                  for a, b in remaining]
+        element.tag = '{%s}path' % SVG
+        for attribute in ('x1', 'y1', 'x2', 'y2', 'points'):
+            element.attrib.pop(attribute, None)
+        element.set('d', ' '.join(f'M {a[0]:.12g} {a[1]:.12g} L {b[0]:.12g} {b[1]:.12g}'
+                                 for a, b in pieces))
+        rewritten += 1
+    for element in remove:
+        contexts[element][0].remove(element)
+    return len(remove) + rewritten
+
+
+def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
           *, show_instance_number=False, show_instance_name=False, instance_labels=None,
           show_fingers=False, show_multiplier=False, ignore_disabled=False,
-          instance_port_color='#000000', text_scale=1.0,
-          annotation_color='#222222', bold_annotations=False,
-          annotation_background=True, io_label_color=None, transparent_background=False,
-          optimize_positions=True):
+          instance_port_color=PORT_COLOR, text_scale=1.0,
+          annotation_color=ANNOTATION_COLOR, bold_annotations=False,
+          annotation_background=True, io_label_color=PORT_COLOR, transparent_background=False,
+          optimize_positions=True, hide_body=False):
     if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
     if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
@@ -1249,6 +1712,12 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
     if root.tag != '{%s}svg' % SVG:
         raise ValueError('Input must be an SVG document')
     normalize_root_transform(root)
+    if hide_body:
+        hidden = hide_mos_body_connections(root)
+        root.set('data-hidden-mos-bodies', str(hidden))
+    if ignore_disabled:
+        cleaned = remove_wire_artifacts(root)
+        root.set('data-cleaned-wire-artifacts', str(cleaned))
     io_labels = io_port_labels(root) if io_label_color != instance_port_color else set()
     source_pairs = {}
     labels = transistor_labels(root, text_scale, annotation_color=annotation_color,
@@ -1325,13 +1794,14 @@ def clean(source, thickness=3.5, padding=32, io_color='#000000', show_wl=True,
 
 DEFAULTS = {
     'png_width': 4400, 'line_width': 3.5, 'padding': 32,
-    'io_color': '#000000', 'show_wl': 'true',
+    'io_color': IO_COLOR, 'io_label_color': PORT_COLOR, 'show_wl': 'true',
     'show_instance_number': 'false', 'show_instance_name': 'false',
     'show_fingers': 'false', 'show_multiplier': 'false',
-    'instance_port_color': '#000000', 'text_scale': 1.0,
-    'annotation_color': '#222222', 'bold_annotations': 'false',
+    'instance_port_color': PORT_COLOR, 'text_scale': 1.0,
+    'annotation_color': ANNOTATION_COLOR, 'bold_annotations': 'false',
     'annotation_background': 'true', 'transparent_background': 'false',
     'optimize_annotations': 'true',
+    'hide_body': 'false',
 }
 
 
@@ -1390,6 +1860,8 @@ def interactive_options(args):
         args.show_fingers = ask('Include finger counts? (y/n)', 'n', yes_no)
     if args.show_multiplier is None:
         args.show_multiplier = ask('Include multiplier annotations? (y/n)', 'n', yes_no)
+    if args.hide_body is None:
+        args.hide_body = ask('Hide MOSFET body connections? (y/n)', 'n', yes_no)
     if args.annotation_color is None:
         args.annotation_color = ask('Annotation colour (W/L, nf, m; #RRGGBB)',
             DEFAULTS['annotation_color'],
@@ -1424,7 +1896,7 @@ def interactive_options(args):
                             valid=lambda v: bool(re.fullmatch(r'#[0-9a-fA-F]{6}', v)),
                             hint='Enter a colour such as #91C9E8.')
     if args.io_label_color is None:
-        args.io_label_color = ask('I/O name colour (#RRGGBB)', args.io_color,
+        args.io_label_color = ask('I/O name colour (#RRGGBB)', DEFAULTS['io_label_color'],
                                   valid=lambda v: bool(re.fullmatch(r'#[0-9a-fA-F]{6}', v)),
                                   hint='Enter a colour such as #0066A6.')
     # Explicit output options supplied with the command take precedence.
@@ -1481,7 +1953,7 @@ def main(argv=None):
     parser.add_argument('--text-scale', type=float,
                         help='Scale all labels from 0.25 to 4; 1 = 100%% (default: 1)')
     parser.add_argument('--annotation-color',
-                        help='W/L, nf and m colour as #RRGGBB (default: #222222)')
+                        help=f'W/L, nf and m colour as #RRGGBB (default: {ANNOTATION_COLOR})')
     parser.add_argument('--bold-annotations', choices=('true', 'false'),
                         help='Embolden W/L, nf and m labels (default: false)')
     parser.add_argument('--annotation-background', choices=('true', 'false'),
@@ -1491,11 +1963,13 @@ def main(argv=None):
     parser.add_argument('--transparent-background', choices=('true', 'false'),
                         help='Transparent PNG/cleaned SVG canvas (default: false)')
     parser.add_argument('--padding', type=float, help='Crop margin (default: 32)')
-    parser.add_argument('--io-color', help='Top-level I/O arrow colour (default: #000000)')
-    parser.add_argument('--io-label-color', help='I/O name colour (default: matches --io-color)')
-    parser.add_argument('--instance-port-color', help='Instance pin and label colour (default: #000000)')
+    parser.add_argument('--io-color', help=f'Top-level I/O arrow colour (default: {IO_COLOR})')
+    parser.add_argument('--io-label-color', help=f'I/O name colour (default: {PORT_COLOR})')
+    parser.add_argument('--instance-port-color', help=f'Instance pin and label colour (default: {PORT_COLOR})')
     parser.add_argument('--show-fingers', choices=('true', 'false'), help='Include finger counts (default: false)')
     parser.add_argument('--show-multiplier', choices=('true', 'false'), help='Include multipliers (default: false)')
+    parser.add_argument('--hide-body', choices=('true', 'false'),
+                        help='Hide recognized MOSFET body leads, pins and attached branches (default: false)')
     parser.add_argument('--ignore-disabled', choices=('true', 'false'), default='false',
                         help='Require a Cadence export filtered by nlAction=ignore (default: false)')
     parser.add_argument('--font-file', type=Path,
@@ -1567,7 +2041,8 @@ def main(argv=None):
                      annotation_background=args.annotation_background == 'true',
                      io_label_color=args.io_label_color,
                      transparent_background=args.transparent_background == 'true',
-                     optimize_positions=args.optimize_annotations == 'true')
+                     optimize_positions=args.optimize_annotations == 'true',
+                     hide_body=args.hide_body == 'true')
         if args.png:
             background = None if args.transparent_background == 'true' else '#ffffff'
             data = render(tree.getroot(), background=background, width=args.png_width)

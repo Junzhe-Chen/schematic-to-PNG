@@ -17,19 +17,22 @@ unless(boundp('Sch2PNGOptions)
   Sch2PNGOptions['pixels] = 4400
   Sch2PNGOptions['margin] = 32
   Sch2PNGOptions['stroke] = 3.5
-  Sch2PNGOptions['color] = "#000000"
+  ; Okabe–Ito accents on white, with neutral port names and instance pins.
+  Sch2PNGOptions['color] = "#D55E00"
+  Sch2PNGOptions['ioLabelColor] = "#222222"
   Sch2PNGOptions['fractions] = t
   Sch2PNGOptions['fingers] = nil
   Sch2PNGOptions['multiplier] = nil
+  Sch2PNGOptions['hideBody] = nil
   Sch2PNGOptions['ignoreDisabled] = nil
   Sch2PNGOptions['annotationBold] = nil
   Sch2PNGOptions['transparentBackground] = nil
 )
 ; Migrate an existing session without overwriting its I/O colour preference.
-unless(Sch2PNGOptions['instanceColor] Sch2PNGOptions['instanceColor] = "#000000")
+unless(Sch2PNGOptions['instanceColor] Sch2PNGOptions['instanceColor] = "#222222")
 unless(Sch2PNGOptions['ioLabelColor] Sch2PNGOptions['ioLabelColor] = Sch2PNGOptions['color])
 unless(Sch2PNGOptions['textScale] Sch2PNGOptions['textScale] = 100.0)
-unless(Sch2PNGOptions['annotationColor] Sch2PNGOptions['annotationColor] = "#222222")
+unless(Sch2PNGOptions['annotationColor] Sch2PNGOptions['annotationColor] = "#0072B2")
 ; A separate migration marker distinguishes a saved nil preference from an
 ; option absent in older sessions. Reloading must preserve background=off.
 unless(boundp('Sch2PNGBackgroundInitialized)
@@ -50,7 +53,7 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 8
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 10
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
     ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
@@ -61,7 +64,7 @@ unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 8
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 8
+  Sch2PNGUIRevision = 10
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -162,6 +165,7 @@ procedure(Sch2PNGStart(svg png labels jobDir)
       " --show-wl " if(Sch2PNGOptions['fractions] then "true" else "false")
       " --show-fingers " if(Sch2PNGOptions['fingers] then "true" else "false")
       " --show-multiplier " if(Sch2PNGOptions['multiplier] then "true" else "false")
+      " --hide-body " if(Sch2PNGOptions['hideBody] then "true" else "false")
       " --ignore-disabled " if(Sch2PNGOptions['ignoreDisabled] then "true" else "false")
       " --show-instance-number " if(Sch2PNGOptions['instanceNumber] then "true" else "false")
       " --show-instance-name " if(Sch2PNGOptions['instanceName] then "true" else "false")
@@ -356,7 +360,8 @@ procedure(Sch2PNGWireBoxContacts(points box)
 procedure(Sch2PNGPruneWireData(records seeds protected)
   let((nodes groupPoints edges adjacent wireEdges removed keepNodes queue
         edgeCount net point key previous breaks fraction ordered start finish
-        firstKey lastKey edgeId edge other active plans ids chains chain changed)
+        firstKey lastKey edgeId edge other active plans ids chains chain changed
+        pending nextQueue seedKey trace keepBranch done progress)
     nodes = makeTable('Sch2PNGWireNodes nil)
     groupPoints = makeTable('Sch2PNGWireGroups nil)
     edges = makeTable('Sch2PNGWireEdges nil)
@@ -434,21 +439,61 @@ procedure(Sch2PNGPruneWireData(records seeds protected)
         previous = point
       )
     )
-    ; Only removed-pin seeds start pruning. Other pre-existing floating ends
-    ; remain. Follow a newly exposed leaf, stopping at a pin or live junction.
+    ; Preflight a complete leaf branch before deleting it. A direct connection
+    ; from a removed instance to a surviving pin remains useful in the drawing,
+    ; including its labels. Stop at the first pin/contact or shared junction.
+    ; Evaluate each wave against the same graph so multiple removed leaves do
+    ; not depend on queue order; an exposed trunk leading to a live pin stays.
     while(queue
-      key = car(queue)
-      queue = cdr(queue)
-      unless(keepNodes[key]
-        active = setof(id adjacent[key] !removed[id])
-        when(length(active) == 1
-          edgeId = car(active)
-          removed[edgeId] = t
-          edge = edges[edgeId]
-          other = if(cadr(edge) == key then caddr(edge) else cadr(edge))
-          queue = cons(other queue)
+      pending = makeTable('Sch2PNGPendingWireEdges nil)
+      nextQueue = nil
+      foreach(seedKey queue
+        unless(keepNodes[seedKey]
+          active = setof(id adjacent[seedKey] !removed[id])
+          when(length(active) == 1
+            key = seedKey
+            edgeId = car(active)
+            trace = nil
+            keepBranch = nil
+            done = nil
+            while(!done
+              trace = cons(edgeId trace)
+              edge = edges[edgeId]
+              key = if(cadr(edge) == key then caddr(edge) else cadr(edge))
+              if(keepNodes[key] then
+                keepBranch = t
+                done = t
+              else
+                active = setof(id adjacent[key] !removed[id])
+                if(length(active) == 2 then
+                  other = car(setof(id active id != edgeId))
+                  if(member(other trace) then
+                    ; Preserve unfamiliar cyclic topology conservatively.
+                    keepBranch = t
+                    done = t
+                  else
+                    edgeId = other
+                  )
+                else
+                  done = t
+                )
+              )
+            )
+            unless(keepBranch
+              foreach(id trace pending[id] = t)
+              nextQueue = cons(key nextQueue)
+            )
+          )
         )
       )
+      progress = nil
+      foreach(id pending
+        unless(removed[id]
+          removed[id] = t
+          progress = t
+        )
+      )
+      queue = if(progress then nextQueue else nil)
     )
     foreach(record records
       ids = reverse(wireEdges[car(record)])
@@ -948,6 +993,7 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['fractions] = f->fractions->value
       Sch2PNGOptions['fingers] = f->fingers->value
       Sch2PNGOptions['multiplier] = f->multiplier->value
+      Sch2PNGOptions['hideBody] = f->hideBody->value
       Sch2PNGOptions['ignoreDisabled] = f->ignoreDisabled->value
       Sch2PNGOptions['instanceNumber] = f->instanceNumber->value
       Sch2PNGOptions['instanceName] = f->instanceName->value
@@ -987,17 +1033,18 @@ procedure(Sch2PNGSettings()
         hiCreateIntField(?name 'margin ?prompt "Padding (SVG units)" ?value 32)
         hiCreateFloatField(?name 'stroke ?prompt "Line width (SVG units)" ?value 3.5)
         hiCreateFloatField(?name 'textScale ?prompt "Text scale (25-400%)" ?value 100.0)
-        hiCreateStringField(?name 'annotationColor ?prompt "Annotation colour (#RRGGBB)" ?value "#222222")
+        hiCreateStringField(?name 'annotationColor ?prompt "Annotation colour (#RRGGBB)" ?value "#0072B2")
         hiCreateBooleanButton(?name 'annotationBold ?buttonText "Bold annotations (W/L, nf, m)" ?value nil)
         hiCreateBooleanButton(?name 'annotationBackground ?buttonText "White W/L background" ?value t)
         hiCreateBooleanButton(?name 'optimizeAnnotations ?buttonText "Optimize annotation placement" ?value t)
         hiCreateBooleanButton(?name 'transparentBackground ?buttonText "Transparent export background" ?value nil)
-        hiCreateStringField(?name 'pinColor ?prompt "I/O port colour (#RRGGBB)" ?value "#000000")
-        hiCreateStringField(?name 'ioLabelColor ?prompt "I/O name colour (#RRGGBB)" ?value "#000000")
-        hiCreateStringField(?name 'instanceColor ?prompt "Instance port colour (#RRGGBB)" ?value "#000000")
+        hiCreateStringField(?name 'pinColor ?prompt "I/O port colour (#RRGGBB)" ?value "#D55E00")
+        hiCreateStringField(?name 'ioLabelColor ?prompt "I/O name colour (#RRGGBB)" ?value "#222222")
+        hiCreateStringField(?name 'instanceColor ?prompt "Instance port colour (#RRGGBB)" ?value "#222222")
         hiCreateBooleanButton(?name 'fractions ?buttonText "Include W/L" ?value t)
         hiCreateBooleanButton(?name 'fingers ?buttonText "Include finger count (nf)" ?value nil)
         hiCreateBooleanButton(?name 'multiplier ?buttonText "Include total multiplier (m)" ?value nil)
+        hiCreateBooleanButton(?name 'hideBody ?buttonText "Hide MOSFET body connections" ?value nil)
         hiCreateBooleanButton(?name 'ignoreDisabled ?buttonText "Ignore disabled instances and attached wires" ?value nil)
         hiCreateBooleanButton(?name 'instanceNumber ?buttonText "Include instance number (M0/I3)" ?value nil)
         hiCreateBooleanButton(?name 'instanceName ?buttonText "Include instance name (cell/model)" ?value nil)
@@ -1029,6 +1076,7 @@ procedure(Sch2PNGSettings()
     Sch2PNGConfigForm->fractions->value = Sch2PNGOptions['fractions]
     Sch2PNGConfigForm->fingers->value = Sch2PNGOptions['fingers]
     Sch2PNGConfigForm->multiplier->value = Sch2PNGOptions['multiplier]
+    Sch2PNGConfigForm->hideBody->value = Sch2PNGOptions['hideBody]
     Sch2PNGConfigForm->ignoreDisabled->value = Sch2PNGOptions['ignoreDisabled]
     Sch2PNGConfigForm->pythonExe->value = Sch2PNGPython
     hiDisplayForm(Sch2PNGConfigForm)

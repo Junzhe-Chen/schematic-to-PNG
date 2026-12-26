@@ -1,11 +1,20 @@
-# Python
+# Python and local development
 __pycache__/
 *.py[cod]
 .venv/
 venv/
+tests/
+.pytest_cache/
+.coverage*
+htmlcov/
+/docs/code-guide.md
 
-# Sch2PNG exports and temporary jobs
+# Exports and temporary jobs
 /assets/cadence-export/
+/outputs/
+/*.png
+/*.svg
+/*.tsv
 .Sch2PNG-*
 
 # Local machine and Virtuoso files

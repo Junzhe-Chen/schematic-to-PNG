@@ -56,3 +56,5 @@ Use **Show export** and **Show Virtuoso** to jump between aligned views in this 
    For automatic loading, add this line to the active `.cdsinit` after site/PDK setup.
 
 3. Open a new schematic tab and choose **Sch2PNG → Export PNG**. If needed, select your Python executable and font in **Sch2PNG → Settings…**.
+
+[Settings, command-line usage and troubleshooting](docs/README.md)
