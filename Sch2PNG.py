@@ -19,6 +19,8 @@ W/L, nf and m stay upright when components are rotated or mirrored.
 Values are converted to micrometres; instance multiplicity is not applied.
 Finger and total multiplier annotations become nf= and m= without changing W/L values.
 Use --hide-body true to hide recognized MOSFET body connections in the drawing.
+Use --show-ports-on-node true to attach I/O symbols to matching named wire ends.
+Power names containing vdd/vss are skipped unless --ignore-power-port false.
 Annotations move locally to reduce overlap with the drawing and each other.
 Use --optimize-annotations false to retain the previous annotation placement.
 Use --text-scale 0.25..4 to resize labels (default: 1).
@@ -795,7 +797,7 @@ def is_instance_annotation(classes):
         re.fullmatch(r'annotate_drawing\d*', name) for name in classes)
 
 
-def io_port_labels(root):
+def io_port_labels(root, *, with_symbols=False):
     """Associate pin-label text with nearby top-level I/O arrow geometry.
 
     Cadence uses pin_label for both instance and I/O ports. Work in each
@@ -806,7 +808,8 @@ def io_port_labels(root):
     contexts = annotation_contexts(root)
     polygons = []
     for element in root.iter():
-        if 'annotate_drawing9' not in element.get('class', '').split():
+        if ('annotate_drawing9' not in element.get('class', '').split()
+                or 'data-node-port' in element.attrib):
             continue
         tag = element.tag.rsplit('}', 1)[-1]
         points = []
@@ -819,9 +822,9 @@ def io_port_labels(root):
                       (float(element.get('x2', '0')), float(element.get('y2', '0')))]
         if points:
             matrix = contexts[element][1]
-            polygons.append([transform_point(matrix, *point) for point in points])
+            polygons.append((element, [transform_point(matrix, *point) for point in points]))
     if not polygons:
-        return set()
+        return {} if with_symbols else set()
     font_path, _ = resolve_font(FONT_REQUEST)
     fonts = {}
 
@@ -843,7 +846,7 @@ def io_port_labels(root):
             raise ValueError('Port label font size must be positive and finite')
         return size
 
-    result = set()
+    result, symbols = set(), {}
     for element in root.iter('{%s}text' % SVG):
         if 'pin_label' not in element.get('class', '').split():
             continue
@@ -861,7 +864,8 @@ def io_port_labels(root):
         width = fonts[pixels].getlength(''.join(element.itertext()).strip()) * size / pixels
         left = {'start': 0., 'middle': -width / 2, 'end': -width}[anchor]
         right = left + width
-        for polygon in polygons:
+        candidates = []
+        for symbol, polygon in polygons:
             local = [((d*(px-ox) - c*(py-oy)) / determinant,
                       (-b*(px-ox) + a*(py-oy)) / determinant) for px, py in polygon]
             px0, px1 = min(p[0] for p in local), max(p[0] for p in local)
@@ -869,8 +873,11 @@ def io_port_labels(root):
             gap = max(px0 - right, left - px1, 0.)
             if py0 <= size * .3 and py1 >= -size * .3 and gap <= size * 2:
                 result.add(element)
-                break
-    return result
+                candidates.append((math.hypot(gap, (py0 + py1) / 2), symbol))
+        candidates.sort(key=lambda item: item[0])
+        if candidates and (len(candidates) == 1 or candidates[1][0] - candidates[0][0] > 1e-6):
+            symbols[element] = candidates[0][1]
+    return symbols if with_symbols else result
 
 
 def parameter_annotation(content, show_fingers, show_multiplier):
@@ -1678,13 +1685,176 @@ def remove_wire_artifacts(root):
     return len(remove) + rewritten
 
 
+def add_node_ports(root, ignore_power_port=True):
+    """Copy existing I/O symbols onto unoccupied endpoints of matching nets.
+
+    Infer connectivity from straight wire geometry and visible net labels.
+    Crossing interiors only join at a junction dot; ambiguous net names or
+    unsupported geometry are left alone. No source wire or symbol is moved.
+    """
+    from collections import defaultdict
+
+    contexts = annotation_contexts(root)
+    symbols = io_port_labels(root, with_symbols=True)
+    if not symbols:
+        return 0
+    templates, conflicting = {}, set()
+    label_boxes = parameter_bounds(root, list(symbols), False)
+    for (label, symbol), box in zip(symbols.items(), label_boxes):
+        name = ''.join(label.itertext()).strip()
+        if not name or (ignore_power_port and re.search(r'vdd|vss', name, re.I)):
+            continue
+        if symbol.tag.rsplit('}', 1)[-1] != 'polygon':
+            continue
+        segments = body_line_segments(symbol, contexts[symbol][1])
+        if len(segments) < 3:
+            continue
+        inverse = inverse_matrix(contexts[label][1])
+        points = [transform_point(inverse, *a) for a, _ in segments]
+        left, right = min(p[0] for p in points), max(p[0] for p in points)
+        bottom, top = min(p[1] for p in points), max(p[1] for p in points)
+        label_x, _ = transform_point(inverse, (box[0]+box[2])/2, (box[1]+box[3])/2)
+        # The connection is opposite the name: an input's tip or an output's
+        # flat edge. Merely pointing every arrow inward would reverse outputs.
+        sign = -1 if label_x < (left + right) / 2 else 1
+        contact = (right if sign < 0 else left, (bottom + top) / 2)
+        if not any(body_point_on_segment(contact, a, b) is not None
+                   for a, b in zip(points, points[1:] + points[:1])):
+            continue
+        matrix = contexts[label][1]
+        sx, sy = math.hypot(*matrix[:2]), math.hypot(*matrix[2:4])
+        shape = [(sign * (x-contact[0]) * sx, (y-contact[1]) * sy) for x, y in points]
+        signature = frozenset((round(x, 6), round(y, 6)) for x, y in shape)
+        if name in templates and templates[name][1] != signature:
+            conflicting.add(name)
+        templates[name] = shape, signature
+    for name in conflicting:
+        templates.pop(name, None)
+    if not templates:
+        return 0
+
+    key = lambda p: (round(p[0], 6), round(p[1], 6))
+    segments, dots, labels, occupied = [], set(), [], []
+    for element, (_, matrix) in contexts.items():
+        classes = set(element.get('class', '').split())
+        tag = element.tag.rsplit('}', 1)[-1]
+        if 'wire_drawing' in classes and tag in GEOMETRY:
+            if tag == 'circle':
+                dots.add(key(transform_point(matrix, float(element.get('cx', '0')),
+                                             float(element.get('cy', '0')))))
+            else:
+                pieces = body_line_segments(element, matrix)
+                if not pieces:
+                    return 0
+                segments.extend((key(a), key(b)) for a, b in pieces)
+        if tag == 'text' and 'wire_label' in classes:
+            labels.append(element)
+        if classes & {'pin_drawing', 'annotate_drawing9'} and tag in GEOMETRY:
+            if tag == 'rect':
+                x, y = float(element.get('x', '0')), float(element.get('y', '0'))
+                w, h = float(element.get('width', '0')), float(element.get('height', '0'))
+                points = [transform_point(matrix, x+dx, y+dy)
+                          for dx, dy in ((0, 0), (w, 0), (w, h), (0, h))]
+            elif tag in ('circle', 'ellipse'):
+                x, y = float(element.get('cx', '0')), float(element.get('cy', '0'))
+                rx = float(element.get('r', element.get('rx', '0')))
+                ry = float(element.get('r', element.get('ry', '0')))
+                points = [transform_point(matrix, x+dx*rx, y+dy*ry)
+                          for dx, dy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            else:
+                points = [point for pair in body_line_segments(element, matrix) for point in pair]
+            if not points:
+                return 0
+            occupied.append((min(p[0] for p in points), min(p[1] for p in points),
+                             max(p[0] for p in points), max(p[1] for p in points)))
+    if not segments:
+        return 0
+
+    # Union segments at their endpoints and explicit junctions, including
+    # endpoint-to-interior T connections and duplicate collinear segments.
+    parents = list(range(len(segments)))
+    def component(index):
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+    endpoints = {point for pair in segments for point in pair}
+    incident = {}
+    for point in sorted(endpoints | dots):
+        attached = [i for i, (a, b) in enumerate(segments)
+                    if body_point_on_segment(point, a, b) is not None]
+        incident[point] = attached
+        for index in attached[1:]:
+            parents[component(index)] = component(attached[0])
+
+    names, matched_labels, ambiguous = defaultdict(set), defaultdict(list), set()
+    boxes = parameter_bounds(root, labels, False) if labels else []
+    for label, box in zip(labels, boxes):
+        distances = [body_segment_box_distance(a, b, box) for a, b in segments]
+        nearest = min(distances)
+        matrix = contexts[label][1]
+        size = effective_font_size(label, contexts) * max(math.hypot(*matrix[:2]),
+                                                          math.hypot(*matrix[2:4]))
+        if nearest > size:
+            continue
+        matches = {component(i) for i, distance in enumerate(distances)
+                   if distance <= nearest + 1e-6}
+        if len(matches) != 1:
+            ambiguous.update(matches)
+            continue
+        owner = matches.pop()
+        names[owner].add(''.join(label.itertext()).strip())
+        matched_labels[owner].append(label)
+
+    count, labelled = 0, set()
+    for point in sorted(endpoints):
+        attached = incident[point]
+        if not attached:
+            continue
+        owner = component(attached[0])
+        if owner in ambiguous or len(names[owner]) != 1:
+            continue
+        name = next(iter(names[owner]))
+        if name not in templates:
+            continue
+        if any(box[0]-1e-5 <= point[0] <= box[2]+1e-5 and
+               box[1]-1e-5 <= point[1] <= box[3]+1e-5 for box in occupied):
+            continue
+        directions = set()
+        for index in attached:
+            for other in segments[index]:
+                dx, dy = other[0]-point[0], other[1]-point[1]
+                length = math.hypot(dx, dy)
+                if length > 1e-6:
+                    directions.add((round(dx/length, 6), round(dy/length, 6)))
+        if len(directions) != 1:
+            continue
+        dx, dy = next(iter(directions))
+        length = math.hypot(dx, dy)
+        ux, uy = -dx/length, -dy/length
+        points = [(point[0]+ux*x-uy*y, point[1]+uy*x+ux*y)
+                  for x, y in templates[name][0]]
+        ET.SubElement(root, '{%s}polygon' % SVG, {
+            'class': 'annotate_drawing9', 'data-node-port': name,
+            'data-node-x': f'{point[0]:.12g}', 'data-node-y': f'{point[1]:.12g}',
+            'points': ' '.join(f'{x:.12g},{y:.12g}' for x, y in points),
+        })
+        labelled.add(owner)
+        count += 1
+    for owner in labelled:
+        for label in matched_labels[owner]:
+            label.set('data-node-port-label', next(iter(names[owner])))
+    return count
+
+
 def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
           *, show_instance_number=False, show_instance_name=False, instance_labels=None,
           show_fingers=False, show_multiplier=False, ignore_disabled=False,
           instance_port_color=PORT_COLOR, text_scale=1.0,
           annotation_color=ANNOTATION_COLOR, bold_annotations=False,
           annotation_background=True, io_label_color=PORT_COLOR, transparent_background=False,
-          optimize_positions=True, hide_body=False):
+          optimize_positions=True, hide_body=False,
+          show_ports_on_node=False, ignore_power_port=True):
     if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
     if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
@@ -1718,6 +1888,9 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
     if ignore_disabled:
         cleaned = remove_wire_artifacts(root)
         root.set('data-cleaned-wire-artifacts', str(cleaned))
+    if show_ports_on_node:
+        added = add_node_ports(root, ignore_power_port)
+        root.set('data-node-port-count', str(added))
     io_labels = io_port_labels(root) if io_label_color != instance_port_color else set()
     source_pairs = {}
     labels = transistor_labels(root, text_scale, annotation_color=annotation_color,
@@ -1754,6 +1927,8 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
             if tag == 'text' and 'pin_label' in classes:
                 color = io_label_color if element in io_labels else instance_port_color
                 add_style(element, f'fill:{color};stroke:none')
+            if tag == 'text' and 'data-node-port-label' in element.attrib:
+                add_style(element, f'fill:{io_label_color};stroke:none')
             if tag == 'circle' and 'wire_drawing' in classes:
                 element.set('r', f"{float(element.get('r')) * 0.9:g}")
                 add_style(element, f'stroke-width:{thickness * 0.9:g};stroke:#000000;fill:#000000')
@@ -1802,6 +1977,7 @@ DEFAULTS = {
     'annotation_background': 'true', 'transparent_background': 'false',
     'optimize_annotations': 'true',
     'hide_body': 'false',
+    'show_ports_on_node': 'false', 'ignore_power_port': 'true',
 }
 
 
@@ -1862,6 +2038,12 @@ def interactive_options(args):
         args.show_multiplier = ask('Include multiplier annotations? (y/n)', 'n', yes_no)
     if args.hide_body is None:
         args.hide_body = ask('Hide MOSFET body connections? (y/n)', 'n', yes_no)
+    if args.show_ports_on_node is None:
+        args.show_ports_on_node = ask('Show ports on the node? (y/n)', 'n', yes_no)
+    if args.ignore_power_port is None:
+        args.ignore_power_port = (ask('Ignore power port (names containing vdd/vss)? (y/n)',
+                                     'y', yes_no)
+                                  if args.show_ports_on_node == 'true' else 'true')
     if args.annotation_color is None:
         args.annotation_color = ask('Annotation colour (W/L, nf, m; #RRGGBB)',
             DEFAULTS['annotation_color'],
@@ -1970,6 +2152,10 @@ def main(argv=None):
     parser.add_argument('--show-multiplier', choices=('true', 'false'), help='Include multipliers (default: false)')
     parser.add_argument('--hide-body', choices=('true', 'false'),
                         help='Hide recognized MOSFET body leads, pins and attached branches (default: false)')
+    parser.add_argument('--show-ports-on-node', choices=('true', 'false'),
+                        help='Attach existing I/O symbols to matching named wire endpoints (default: false)')
+    parser.add_argument('--ignore-power-port', choices=('true', 'false'),
+                        help='Skip added node ports for names containing vdd/vss, ignoring case (default: true)')
     parser.add_argument('--ignore-disabled', choices=('true', 'false'), default='false',
                         help='Require a Cadence export filtered by nlAction=ignore (default: false)')
     parser.add_argument('--font-file', type=Path,
@@ -2042,7 +2228,11 @@ def main(argv=None):
                      io_label_color=args.io_label_color,
                      transparent_background=args.transparent_background == 'true',
                      optimize_positions=args.optimize_annotations == 'true',
-                     hide_body=args.hide_body == 'true')
+                     hide_body=args.hide_body == 'true',
+                     show_ports_on_node=args.show_ports_on_node == 'true',
+                     ignore_power_port=args.ignore_power_port == 'true')
+        if args.show_ports_on_node == 'true':
+            print(f'Added node ports: {tree.getroot().get("data-node-port-count", "0")}', file=sys.stderr)
         if args.png:
             background = None if args.transparent_background == 'true' else '#ffffff'
             data = render(tree.getroot(), background=background, width=args.png_width)

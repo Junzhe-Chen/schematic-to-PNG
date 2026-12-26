@@ -24,6 +24,7 @@ unless(boundp('Sch2PNGOptions)
   Sch2PNGOptions['fingers] = nil
   Sch2PNGOptions['multiplier] = nil
   Sch2PNGOptions['hideBody] = nil
+  Sch2PNGOptions['showPortsOnNode] = nil
   Sch2PNGOptions['ignoreDisabled] = nil
   Sch2PNGOptions['annotationBold] = nil
   Sch2PNGOptions['transparentBackground] = nil
@@ -44,6 +45,11 @@ unless(boundp('Sch2PNGPlacementInitialized)
   Sch2PNGOptions['optimizeAnnotations] = t
   Sch2PNGPlacementInitialized = t
 )
+; Default power-port insertion off; preserve an explicit nil on reload.
+unless(boundp('Sch2PNGPowerPortInitialized)
+  Sch2PNGOptions['ignorePowerPort] = t
+  Sch2PNGPowerPortInitialized = t
+)
 unless(boundp('Sch2PNGJobs) Sch2PNGJobs = makeTable('Sch2PNGJobs nil))
 unless(boundp('Sch2PNGBusy) Sch2PNGBusy = makeTable('Sch2PNGBusy nil))
 unless(boundp('Sch2PNGJobInputs) Sch2PNGJobInputs = makeTable('Sch2PNGJobInputs nil))
@@ -53,7 +59,7 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 10
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 11
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
     ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
@@ -64,7 +70,7 @@ unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 10
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 10
+  Sch2PNGUIRevision = 11
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -166,6 +172,8 @@ procedure(Sch2PNGStart(svg png labels jobDir)
       " --show-fingers " if(Sch2PNGOptions['fingers] then "true" else "false")
       " --show-multiplier " if(Sch2PNGOptions['multiplier] then "true" else "false")
       " --hide-body " if(Sch2PNGOptions['hideBody] then "true" else "false")
+      " --show-ports-on-node " if(Sch2PNGOptions['showPortsOnNode] then "true" else "false")
+      " --ignore-power-port " if(Sch2PNGOptions['ignorePowerPort] then "true" else "false")
       " --ignore-disabled " if(Sch2PNGOptions['ignoreDisabled] then "true" else "false")
       " --show-instance-number " if(Sch2PNGOptions['instanceNumber] then "true" else "false")
       " --show-instance-name " if(Sch2PNGOptions['instanceName] then "true" else "false")
@@ -994,6 +1002,8 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['fingers] = f->fingers->value
       Sch2PNGOptions['multiplier] = f->multiplier->value
       Sch2PNGOptions['hideBody] = f->hideBody->value
+      Sch2PNGOptions['showPortsOnNode] = f->showPortsOnNode->value
+      Sch2PNGOptions['ignorePowerPort] = f->ignorePowerPort->value
       Sch2PNGOptions['ignoreDisabled] = f->ignoreDisabled->value
       Sch2PNGOptions['instanceNumber] = f->instanceNumber->value
       Sch2PNGOptions['instanceName] = f->instanceName->value
@@ -1041,6 +1051,8 @@ procedure(Sch2PNGSettings()
         hiCreateStringField(?name 'pinColor ?prompt "I/O port colour (#RRGGBB)" ?value "#D55E00")
         hiCreateStringField(?name 'ioLabelColor ?prompt "I/O name colour (#RRGGBB)" ?value "#222222")
         hiCreateStringField(?name 'instanceColor ?prompt "Instance port colour (#RRGGBB)" ?value "#222222")
+        hiCreateBooleanButton(?name 'showPortsOnNode ?buttonText "Show ports on the node" ?value nil)
+        hiCreateBooleanButton(?name 'ignorePowerPort ?buttonText "Ignore power port" ?value t)
         hiCreateBooleanButton(?name 'fractions ?buttonText "Include W/L" ?value t)
         hiCreateBooleanButton(?name 'fingers ?buttonText "Include finger count (nf)" ?value nil)
         hiCreateBooleanButton(?name 'multiplier ?buttonText "Include total multiplier (m)" ?value nil)
@@ -1077,6 +1089,8 @@ procedure(Sch2PNGSettings()
     Sch2PNGConfigForm->fingers->value = Sch2PNGOptions['fingers]
     Sch2PNGConfigForm->multiplier->value = Sch2PNGOptions['multiplier]
     Sch2PNGConfigForm->hideBody->value = Sch2PNGOptions['hideBody]
+    Sch2PNGConfigForm->showPortsOnNode->value = Sch2PNGOptions['showPortsOnNode]
+    Sch2PNGConfigForm->ignorePowerPort->value = Sch2PNGOptions['ignorePowerPort]
     Sch2PNGConfigForm->ignoreDisabled->value = Sch2PNGOptions['ignoreDisabled]
     Sch2PNGConfigForm->pythonExe->value = Sch2PNGPython
     hiDisplayForm(Sch2PNGConfigForm)

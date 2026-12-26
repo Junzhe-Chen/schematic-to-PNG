@@ -36,6 +36,8 @@ Open a new schematic tab to get the menu. For automatic loading, add this line t
 | **Include instance name (cell/model)** | Keep visible cell/model names. | Off |
 | **Hide MOSFET body connections** | Hide recognized body leads, attached branches and labels. | Off |
 | **Ignore disabled instances and attached wires** | Remove ignored instances and unused wiring from the export. | Off |
+| **Show ports on the node** | Add I/O symbols at available wire endpoints on matching I/O nets. | Off |
+| **Ignore power port** | Skip new symbols for names containing `vdd` or `vss`, ignoring case. | On |
 | **Output filename** | Custom basename; blank uses `library-cell-view`. | Blank |
 | **PNG width** | Width in pixels; height preserves the aspect ratio. | 4,400 |
 | **Padding** | Margin in SVG units. | 32 |
@@ -58,6 +60,8 @@ W/L, `nf=` and `m=` stay upright when devices are rotated or mirrored. Counts do
 Labels must already be visible in Virtuoso. The instance options match database identifiers and cell/model values to visible annotation text; custom PDK formats may need adaptation. Unsupported W/L expressions or ambiguous pairs report an error; disable **Include W/L** to export without fractions.
 
 **Hide MOSFET body connections** preserves gate, drain, source and source-direction arrows. Body branches stop at shared connections. Unsupported or ambiguous custom MOS symbols are left intact; capacitor pins and unrelated supply labels remain.
+
+**Show ports on the node** uses exact net-name matches to existing top-level I/O ports. It attaches additional symbols at free wire endpoints, using **I/O port colour** for symbols and **I/O name colour** for names. Existing top-level ports stay in place; component pins, endpoints already occupied by ports and ambiguous matches are skipped. **Ignore power port** only prevents new symbols on names containing `vdd` or `vss` in any letter case, such as `AVDD` or `Vss_core`; existing power labels and symbols remain. Clear it to include those nets.
 
 Drawing options affect the PNG and Python's cleaned SVG. **Export SVG Only** saves the original Cadence drawing and needs no Python dependencies. Neither operation edits the original schematic.
 
@@ -94,6 +98,8 @@ Sch2PNGOptions['fractions] = t
 Sch2PNGOptions['fingers] = t
 Sch2PNGOptions['multiplier] = t
 Sch2PNGOptions['hideBody] = nil
+Sch2PNGOptions['showPortsOnNode] = nil
+Sch2PNGOptions['ignorePowerPort] = t
 Sch2PNGOptions['ignoreDisabled] = nil
 Sch2PNGOptions['instanceNumber] = nil
 Sch2PNGOptions['instanceName] = nil
@@ -132,6 +138,10 @@ python3 Sch2PNG.py input.svg --png output.png --text-scale 0.8 \
 # Hide MOS body connections and use a fully transparent background.
 python3 Sch2PNG.py input.svg --png output.png --hide-body true \
   --transparent-background true --annotation-background false
+
+# Attach I/O ports to matching wire endpoints, excluding VDD/VSS names.
+python3 Sch2PNG.py input.svg --png output.png \
+  --show-ports-on-node true --ignore-power-port true
 
 python3 Sch2PNG.py --help
 ```
