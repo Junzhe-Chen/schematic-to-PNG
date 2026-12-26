@@ -29,7 +29,8 @@ Open a new schematic tab to get the menu. For automatic loading, add this line t
 
 | Setting | Purpose | Default |
 | --- | --- | --- |
-| **Include W/L** | Show numeric MOS width over length, in micrometres. | On |
+| **Include W/L** | Show numeric MOS width over length. | On |
+| **Show W/L units (auto nm/um)** | Append units to each W/L value, using nm below 1 µm and µm otherwise. | Off |
 | **Include finger count (nf)** | Show visible finger counts as `nf=<count>`. | Off |
 | **Include total multiplier (m)** | Show `totalM`, or a standalone multiplier, as `m=<total>`. | Off |
 | **Include instance number (M0/I3)** | Keep visible instance identifiers. | Off |
@@ -56,6 +57,8 @@ Open a new schematic tab to get the menu. For automatic loading, add this line t
 The defaults use blue annotations, vermilion I/O arrows and dark labels for a restrained, colourblind-friendly drawing on white. All four colours remain independently configurable. For a transparent export, use a light destination background and clear **White W/L background** if white patches are unwanted.
 
 W/L, `nf=` and `m=` stay upright when devices are rotated or mirrored. Counts do not change W/L: `totalM` takes precedence over a nearby local multiplier, while simulator-only `simM` and fin-count `nfin` are omitted. Annotation placement keeps labels near their devices, but dense layouts can still contain overlaps. Reduce **Text scale** if needed.
+
+**Show W/L units (auto nm/um)** labels width and length independently: `1.2 µm` over `800 nm`, for example. Values strictly below 1 µm use nanometres; exactly 1 µm stays `1 µm`. With this option off, both numbers remain in micrometres without suffixes. It applies only when **Include W/L** is on and does not change `nf=` or `m=`.
 
 Labels must already be visible in Virtuoso. The instance options match database identifiers and cell/model values to visible annotation text; custom PDK formats may need adaptation. Unsupported W/L expressions or ambiguous pairs report an error; disable **Include W/L** to export without fractions.
 
@@ -95,6 +98,7 @@ Settings normally last for the current Virtuoso session. Add your overrides **af
 Sch2PNGSetOutputDir("figures/schematics")
 Sch2PNGPython = "/absolute/path/to/python3"
 Sch2PNGOptions['fractions] = t
+Sch2PNGOptions['showWLUnits] = nil
 Sch2PNGOptions['fingers] = t
 Sch2PNGOptions['multiplier] = t
 Sch2PNGOptions['hideBody] = nil
@@ -120,7 +124,7 @@ Use `Sch2PNG()` to export, `Sch2PNGExportSVG()` for the original SVG, `Sch2PNGSe
 
 ## Use Python directly
 
-Input must be a raw Cadence SVG. Run `python3 Sch2PNG.py` for interactive prompts, or use:
+Input must be a raw Cadence SVG. Both compact layer names (`device`, `wire`, `pin`) and expanded names (`device_drawing`, `wire_drawing`, `pin_drawing`) are supported. Run `python3 Sch2PNG.py` for interactive prompts, or use:
 
 ```bash
 # Render a PNG, optionally saving the cleaned SVG too.
@@ -129,6 +133,9 @@ python3 Sch2PNG.py input.svg --png output.png --output cleaned.svg
 # Show finger and multiplier annotations with heavier text.
 python3 Sch2PNG.py input.svg --png output.png \
   --show-fingers true --show-multiplier true --bold-annotations true
+
+# Append W/L units, using nm for values below 1 µm.
+python3 Sch2PNG.py input.svg --png output.png --show-wl-units true
 
 # Adjust colours independently and reduce label size.
 python3 Sch2PNG.py input.svg --png output.png --text-scale 0.8 \
@@ -164,6 +171,7 @@ Metadata matches existing annotation text; it does not create hidden labels. `--
 | --- | --- |
 | Menu absent or old | Load the updated SKILL file and open a fresh schematic tab. Put the `.cdsinit` load after site/PDK setup. |
 | SVG succeeds, PNG fails | Read the CIW log. Check the Python executable, installed dependencies and adjacent `Sch2PNG.py`. The Python field accepts a path/name without arguments. |
+| No visible circuit found | Update `Sch2PNG.py` for compact Cadence layer-name support. The check measures visible pixels after filtering; also check for hidden elements or a `viewBox` outside the drawing. |
 | Unexpected output location | Check **Output folder**, **Output filename** and `Sch2PNGGetOutputDir()`. |
 | Missing instance text | Enable the checkbox and make the labels visible in Virtuoso. Custom PDK labels may not match database names. |
 | Unsupported or ambiguous W/L | Use numeric dimensions or disable **Include W/L**; the error identifies the problematic annotation. |

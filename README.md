@@ -16,7 +16,9 @@ Use **Show export** and **Show Virtuoso** to jump between aligned views in this 
 
 [**← Show Virtuoso**](#amplifier-in-virtuoso)
 
-[![Amplifier exported by Sch2PNG](docs/images/amplifier-after-aligned.svg)](#amplifier-in-virtuoso)
+[![Amplifier exported with signal ports attached and power ports excluded](docs/images/amplifier-after-aligned.svg)](#amplifier-in-virtuoso)
+
+**Show ports on the node** and **Ignore power port** enabled.
 
 ### Current generator in Virtuoso
 

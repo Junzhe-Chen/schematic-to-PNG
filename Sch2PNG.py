@@ -14,9 +14,10 @@ Use --show-wl true or --show-wl false to select W/L visibility.
 Instance number/name options retain visible labels using --instance-labels metadata.
 Fonts are loaded explicitly; use --font-file /path/to/font.ttf to override detection.
 This is the background renderer for the Sch2PNG menu in Virtuoso.
-Transistor labels are upright vertical W-over-L fractions with no units displayed.
+Transistor labels are upright vertical W-over-L fractions; units are optional.
 W/L, nf and m stay upright when components are rotated or mirrored.
 Values are converted to micrometres; instance multiplicity is not applied.
+Use --show-wl-units true to append units, with nm for each value below 1 micrometre.
 Finger and total multiplier annotations become nf= and m= without changing W/L values.
 Use --hide-body true to hide recognized MOSFET body connections in the drawing.
 Use --show-ports-on-node true to attach I/O symbols to matching named wire ends.
@@ -58,6 +59,51 @@ KEEP_GEOMETRY = {'device_drawing', 'instance_drawing', 'pin_drawing',
                  'wire_drawing', 'annotate_drawing9'}
 KEEP_TEXT = {'wire_label', 'pin_label', 'transistor_wl'}
 RATIO = re.compile(r'(?:config\s+)?\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?', re.I)
+
+
+def normalize_cadence_classes(root):
+    """Accept both Cadence layer-naming conventions without breaking CSS.
+
+    Keep the original class tokens so filled device shapes and other source
+    styles still apply. Canonical tokens let every subsequent feature use the
+    same layer names. Presentation layers such as border/notChg stay excluded.
+    """
+    aliases = {
+        'device': 'device_drawing', 'device1': 'device_drawing',
+        'deviceAnt': 'device_annotate', 'deviceLbl': 'device_label',
+        'instance': 'instance_drawing', 'instanceLbl': 'instance_label',
+        'wire': 'wire_drawing', 'wireLbl': 'wire_label',
+        'pin': 'pin_drawing', 'pinLbl': 'pin_label',
+    }
+    for element in root.iter():
+        original = element.get('class', '').split()
+        classes = list(original)
+        for name in original:
+            match = re.fullmatch(r'annotate(\d*)', name)
+            canonical = 'annotate_drawing' + match[1] if match else aliases.get(name)
+            if canonical and canonical not in classes:
+                classes.append(canonical)
+        if classes != original:
+            element.set('class', ' '.join(classes))
+
+    # Some exports draw each top-level I/O arrow again on the pin layer.
+    # That later copy would paint over the I/O colour with the instance-pin
+    # colour. Remove only exact coincident polygon outlines, in world units.
+    contexts = annotation_contexts(root)
+    key = lambda p: (round(p[0], 6), round(p[1], 6))
+    polygons = {}
+    for element, (_, matrix) in contexts.items():
+        if (element.tag == '{%s}polygon' % SVG and
+                set(element.get('class', '').split()) & {'pin_drawing', 'annotate_drawing9'}):
+            pieces = body_line_segments(element, matrix)
+            if pieces:
+                polygons[element] = frozenset(frozenset((key(a), key(b))) for a, b in pieces)
+    io_outlines = {outline for element, outline in polygons.items()
+                   if 'annotate_drawing9' in element.get('class', '').split()}
+    for element, outline in polygons.items():
+        classes = set(element.get('class', '').split())
+        if 'pin_drawing' in classes and 'annotate_drawing9' not in classes and outline in io_outlines:
+            contexts[element][0].remove(element)
 
 
 def add_style(element, declarations):
@@ -245,7 +291,8 @@ def crop_to_drawing(root, padding, annotation_bounds=()):
         with Image.open(io.BytesIO(data)) as image:
             bounds = image.getchannel('A').getbbox()
         if bounds is None:
-            raise ValueError('No visible circuit found')
+            raise ValueError('No visible circuit found after layer filtering. '
+                             'Check the SVG layer names, element visibility and viewBox.')
         left, top, right, bottom = bounds
         if left > 0 and top > 0 and right < pw and bottom < ph:
             break
@@ -605,7 +652,7 @@ def same_annotation_column(matrix, x, y, other_matrix, other_x, other_y):
 
 def transistor_labels(root, text_scale=1.0, *, annotation_color=ANNOTATION_COLOR,
                       bold_annotations=False, annotation_background=True,
-                      avoid_collisions=True, source_pairs=None):
+                      avoid_collisions=True, source_pairs=None, show_units=False):
     """Build upright W/L fractions at their transformed source positions.
 
     Accept Cadence's numeric w=/l= and w:/l: forms. Pair within one parent,
@@ -690,8 +737,16 @@ def transistor_labels(root, text_scale=1.0, *, annotation_color=ANNOTATION_COLOR
         used.add(id(length))
         # Avoid Decimal.normalize()'s ambient precision rounding.
         def display(value):
+            suffix = ''
+            if show_units:
+                suffix = ' µm'
+                if value < 1:
+                    with localcontext() as context:
+                        context.prec = 80
+                        value *= 1000
+                    suffix = ' nm'
             text = format(value, 'f')
-            return text.rstrip('0').rstrip('.') if '.' in text else text
+            return (text.rstrip('0').rstrip('.') if '.' in text else text) + suffix
         numerator, denominator = display(w), display(l)
         font_size = 18 * text_scale
         font_path, _ = resolve_font(FONT_REQUEST)
@@ -1854,7 +1909,7 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
           annotation_color=ANNOTATION_COLOR, bold_annotations=False,
           annotation_background=True, io_label_color=PORT_COLOR, transparent_background=False,
           optimize_positions=True, hide_body=False,
-          show_ports_on_node=False, ignore_power_port=True):
+          show_ports_on_node=False, ignore_power_port=True, show_wl_units=False):
     if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
     if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
@@ -1881,6 +1936,7 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
     root = tree.getroot()
     if root.tag != '{%s}svg' % SVG:
         raise ValueError('Input must be an SVG document')
+    normalize_cadence_classes(root)
     normalize_root_transform(root)
     if hide_body:
         hidden = hide_mos_body_connections(root)
@@ -1897,7 +1953,7 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
                                bold_annotations=bold_annotations,
                                annotation_background=annotation_background,
                                avoid_collisions=not optimize_positions,
-                               source_pairs=source_pairs) if show_wl else []
+                               source_pairs=source_pairs, show_units=show_wl_units) if show_wl else []
     parameters = parameter_labels(root, show_fingers, show_multiplier)
     contexts = annotation_contexts(root)
     groups = group_device_annotations(source_pairs, parameters, contexts) if optimize_positions else {}
@@ -1969,7 +2025,7 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
 
 DEFAULTS = {
     'png_width': 4400, 'line_width': 3.5, 'padding': 32,
-    'io_color': IO_COLOR, 'io_label_color': PORT_COLOR, 'show_wl': 'true',
+    'io_color': IO_COLOR, 'io_label_color': PORT_COLOR, 'show_wl': 'true', 'show_wl_units': 'false',
     'show_instance_number': 'false', 'show_instance_name': 'false',
     'show_fingers': 'false', 'show_multiplier': 'false',
     'instance_port_color': PORT_COLOR, 'text_scale': 1.0,
@@ -2022,6 +2078,9 @@ def interactive_options(args):
     if args.show_wl is None:
         args.show_wl = ask('Show transistor W/L fractions? (y/n)', 'y', yes_no,
                            hint='Enter y or n.')
+    if args.show_wl_units is None:
+        args.show_wl_units = (ask('Show W/L units (auto nm/um)? (y/n)', 'n', yes_no)
+                              if args.show_wl == 'true' else 'false')
     if args.show_instance_number is None:
         args.show_instance_number = ask('Include instance numbers (M0/I3)? (y/n)', 'n', yes_no,
                                         hint='Enter y or n.')
@@ -2162,6 +2221,8 @@ def main(argv=None):
                         help='Optional .ttf/.otf/.ttc font file; otherwise detect an installed font')
     parser.add_argument('--show-wl', choices=('true', 'false'),
                         help='Show transistor W/L fractions (default: true)')
+    parser.add_argument('--show-wl-units', choices=('true', 'false'),
+                        help='Append W/L units: nm below 1 micrometre, otherwise µm (default: false)')
     parser.add_argument('--show-instance-number', choices=('true', 'false'),
                         help='Retain instance identifiers such as M0/I3 (default: false)')
     parser.add_argument('--show-instance-name', choices=('true', 'false'),
@@ -2214,6 +2275,7 @@ def main(argv=None):
         print(f'Font: {family} ({font_path})', file=sys.stderr)
         tree = clean(args.input, args.line_width, args.padding, args.io_color,
                      show_wl=args.show_wl == 'true',
+                     show_wl_units=args.show_wl_units == 'true',
                      show_instance_number=args.show_instance_number == 'true',
                      show_instance_name=args.show_instance_name == 'true',
                      instance_labels=identities,
