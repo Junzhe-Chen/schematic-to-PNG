@@ -31,6 +31,7 @@ Open a new schematic tab to get the menu. For automatic loading, add this line t
 | --- | --- | --- |
 | **Include W/L** | Show numeric MOS width over length. | On |
 | **Show W/L units (auto nm/um)** | Append units to each W/L value, using nm below 1 µm and µm otherwise. | Off |
+| **Show component values (R/C)** | Keep visible resistance and capacitance values. | Off |
 | **Include finger count (nf)** | Show visible finger counts as `nf=<count>`. | Off |
 | **Include total multiplier (m)** | Show `totalM`, or a standalone multiplier, as `m=<total>`. | Off |
 | **Include instance number (M0/I3)** | Keep visible instance identifiers. | Off |
@@ -44,10 +45,10 @@ Open a new schematic tab to get the menu. For automatic loading, add this line t
 | **Padding** | Margin in SVG units. | 32 |
 | **Line width** | Stroke width in SVG units, with rounded ends and corners. | 3.5 |
 | **Text scale (25–400%)** | Resize labels without scaling circuit geometry. | 100% |
-| **Annotation colour** | W/L text and fraction bars, `nf=` and `m=`. | Blue `#0072B2` |
-| **Bold annotations (W/L, nf, m)** | Use heavier annotation text. | Off |
+| **W/L, nf, m, R/C colour** | W/L text and fraction bars, `nf=`, `m=` and component values. | Blue `#0072B2` |
+| **Bold annotations (W/L, nf, m, R/C)** | Use heavier annotation text. | Off |
 | **White W/L background** | Add a small translucent white fraction backdrop. | On |
-| **Optimize annotation placement** | Move annotations locally to reduce overlaps. | On |
+| **Optimize annotation placement** | Move W/L, nf and m annotations locally to reduce overlaps. | On |
 | **Transparent export background** | Export PNG/cleaned SVG with a transparent canvas. | Off |
 | **I/O port colour** | Top-level I/O arrows. | Vermilion `#D55E00` |
 | **I/O name colour** | Top-level I/O names, independent of arrow colour. | Charcoal `#222222` |
@@ -59,6 +60,8 @@ The defaults use blue annotations, vermilion I/O arrows and dark labels for a re
 W/L, `nf=` and `m=` stay upright when devices are rotated or mirrored. Counts do not change W/L: `totalM` takes precedence over a nearby local multiplier, while simulator-only `simM` and fin-count `nfin` are omitted. Annotation placement keeps labels near their devices, but dense layouts can still contain overlaps. Reduce **Text scale** if needed.
 
 **Show W/L units (auto nm/um)** labels width and length independently: `1.2 µm` over `800 nm`, for example. Values strictly below 1 µm use nanometres; exactly 1 µm stays `1 µm`. With this option off, both numbers remain in micrometres without suffixes. It applies only when **Include W/L** is on and does not change `nf=` or `m=`.
+
+**Show component values (R/C)** retains visible parameter labels named `r`, `res`, `resistance`, `c`, `cap` or `capacitance` (case-insensitive), such as `r=200K` and `c=4p`. Values and expressions stay as exported, at their original positions and orientations. They use the annotation colour, bold and text-scale settings; W/L units do not affect them.
 
 Labels must already be visible in Virtuoso. The instance options match database identifiers and cell/model values to visible annotation text; custom PDK formats may need adaptation. Unsupported W/L expressions or ambiguous pairs report an error; disable **Include W/L** to export without fractions.
 
@@ -99,6 +102,7 @@ Sch2PNGSetOutputDir("figures/schematics")
 Sch2PNGPython = "/absolute/path/to/python3"
 Sch2PNGOptions['fractions] = t
 Sch2PNGOptions['showWLUnits] = nil
+Sch2PNGOptions['showComponentValues] = nil
 Sch2PNGOptions['fingers] = t
 Sch2PNGOptions['multiplier] = t
 Sch2PNGOptions['hideBody] = nil
@@ -136,6 +140,9 @@ python3 Sch2PNG.py input.svg --png output.png \
 
 # Append W/L units, using nm for values below 1 µm.
 python3 Sch2PNG.py input.svg --png output.png --show-wl-units true
+
+# Include visible resistor and capacitor values.
+python3 Sch2PNG.py input.svg --png output.png --show-component-values true
 
 # Adjust colours independently and reduce label size.
 python3 Sch2PNG.py input.svg --png output.png --text-scale 0.8 \

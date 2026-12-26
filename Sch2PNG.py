@@ -19,6 +19,7 @@ W/L, nf and m stay upright when components are rotated or mirrored.
 Values are converted to micrometres; instance multiplicity is not applied.
 Use --show-wl-units true to append units, with nm for each value below 1 micrometre.
 Finger and total multiplier annotations become nf= and m= without changing W/L values.
+Use --show-component-values true to retain displayed resistor/capacitor values.
 Use --hide-body true to hide recognized MOSFET body connections in the drawing.
 Use --show-ports-on-node true to attach I/O symbols to matching named wire ends.
 Power names containing vdd/vss are skipped unless --ignore-power-port false.
@@ -28,7 +29,7 @@ Use --text-scale 0.25..4 to resize labels (default: 1).
 W/L fractions have an optional white backdrop (--annotation-background false hides it).
 Use --transparent-background true for a transparent PNG/cleaned SVG.
 Use --annotation-color and
---bold-annotations to style W/L, nf and m together.
+--bold-annotations to style W/L, nf, m and component values together.
 Original junction dots are scaled to 90%; instance ports, I/O symbols and I/O names
 have separate colours.
 Cropping measures the rendered transparent drawing, including text, rotated
@@ -562,7 +563,7 @@ def annotation_text_metrics(content, font_path):
 
 
 def parameter_bounds(root, parameters, bold):
-    """Include upright counts even when entirely outside the old SVG viewport."""
+    """Include annotation text even when entirely outside the old SVG viewport."""
     if not parameters:
         return []
     contexts = annotation_contexts(root)
@@ -983,8 +984,25 @@ def parameter_labels(root, show_fingers, show_multiplier):
     return selected
 
 
+def component_value_labels(root):
+    """Select explicit R/C values without guessing units or evaluating expressions.
+
+    Keep these separate from MOS counts: their original placement and rotation
+    belong to the passive component, not a nearby W/L annotation column.
+    """
+    selected = {}
+    for element in root.iter('{%s}text' % SVG):
+        if 'annotate_drawing' not in element.get('class', '').split():
+            continue
+        content = ''.join(element.itertext()).strip()
+        if re.fullmatch(r'(?:r|res|resistance|c|cap|capacitance)\s*[:=]\s*\S.*',
+                        content, re.I | re.S):
+            selected[element] = content
+    return selected
+
+
 def rewrite_parameter(element, content, contexts):
-    """Replace a count while retaining its first glyph's baseline and style."""
+    """Replace annotation text while retaining its first glyph's baseline and style."""
     x, y, anchor = annotation_text_origin(element, contexts)
     node = element
     while not (node.text or '').strip():
@@ -1909,7 +1927,8 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
           annotation_color=ANNOTATION_COLOR, bold_annotations=False,
           annotation_background=True, io_label_color=PORT_COLOR, transparent_background=False,
           optimize_positions=True, hide_body=False,
-          show_ports_on_node=False, ignore_power_port=True, show_wl_units=False):
+          show_ports_on_node=False, ignore_power_port=True, show_wl_units=False,
+          show_component_values=False):
     if not math.isfinite(thickness) or not math.isfinite(padding) or thickness <= 0 or padding < 0:
         raise ValueError('Line width must be positive and padding nonnegative')
     if not math.isfinite(text_scale) or not 0.25 <= text_scale <= 4:
@@ -1955,6 +1974,8 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
                                avoid_collisions=not optimize_positions,
                                source_pairs=source_pairs, show_units=show_wl_units) if show_wl else []
     parameters = parameter_labels(root, show_fingers, show_multiplier)
+    component_values = component_value_labels(root) if show_component_values else {}
+    styled_values = {**parameters, **component_values}
     contexts = annotation_contexts(root)
     groups = group_device_annotations(source_pairs, parameters, contexts) if optimize_positions else {}
     for parent in list(root.iter()):
@@ -1967,15 +1988,15 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
                 content = ''.join(element.itertext()).strip()
                 keep = (bool(classes & KEEP_TEXT)
                         or (is_instance_annotation(classes) and content in selected_labels)
-                        or element in parameters
+                        or element in styled_values
                         or ('text_drawing' in classes and bool(RATIO.fullmatch(content))))
             else:
                 continue
             if not keep:
                 parent.remove(element)
                 continue
-            if element in parameters:
-                rewrite_parameter(element, parameters[element], contexts)
+            if element in styled_values:
+                rewrite_parameter(element, styled_values[element], contexts)
             if tag in GEOMETRY:
                 add_style(element, f'stroke-width:{thickness};vector-effect:none')
                 if 'wire_drawing' in classes and tag in ('line', 'path', 'polyline'):
@@ -2008,7 +2029,7 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
     # Fractions already include text_scale in their layout and bounds.
     scale_text(root, text_scale)
     contexts = annotation_contexts(root)
-    for element in parameters:
+    for element in styled_values:
         style_annotation(element, annotation_color, bold_annotations,
                          effective_font_size(element, contexts))
     root.extend(labels)
@@ -2019,7 +2040,7 @@ def clean(source, thickness=3.5, padding=32, io_color=IO_COLOR, show_wl=True,
         add_style(root, 'background:none;background-color:transparent')
     if optimize_positions:
         optimize_annotation_positions(root, labels, parameters, groups, text_scale, bold_annotations)
-    crop_to_drawing(root, padding, parameter_bounds(root, parameters, bold_annotations))
+    crop_to_drawing(root, padding, parameter_bounds(root, styled_values, bold_annotations))
     return tree
 
 
@@ -2028,6 +2049,7 @@ DEFAULTS = {
     'io_color': IO_COLOR, 'io_label_color': PORT_COLOR, 'show_wl': 'true', 'show_wl_units': 'false',
     'show_instance_number': 'false', 'show_instance_name': 'false',
     'show_fingers': 'false', 'show_multiplier': 'false',
+    'show_component_values': 'false',
     'instance_port_color': PORT_COLOR, 'text_scale': 1.0,
     'annotation_color': ANNOTATION_COLOR, 'bold_annotations': 'false',
     'annotation_background': 'true', 'transparent_background': 'false',
@@ -2095,6 +2117,8 @@ def interactive_options(args):
         args.show_fingers = ask('Include finger counts? (y/n)', 'n', yes_no)
     if args.show_multiplier is None:
         args.show_multiplier = ask('Include multiplier annotations? (y/n)', 'n', yes_no)
+    if args.show_component_values is None:
+        args.show_component_values = ask('Show component values (R/C)? (y/n)', 'n', yes_no)
     if args.hide_body is None:
         args.hide_body = ask('Hide MOSFET body connections? (y/n)', 'n', yes_no)
     if args.show_ports_on_node is None:
@@ -2104,12 +2128,12 @@ def interactive_options(args):
                                      'y', yes_no)
                                   if args.show_ports_on_node == 'true' else 'true')
     if args.annotation_color is None:
-        args.annotation_color = ask('Annotation colour (W/L, nf, m; #RRGGBB)',
+        args.annotation_color = ask('Annotation colour (W/L, nf, m, R/C; #RRGGBB)',
             DEFAULTS['annotation_color'],
             valid=lambda v: bool(re.fullmatch(r'#[0-9a-fA-F]{6}', v)),
             hint='Enter a colour such as #0066A6.')
     if args.bold_annotations is None:
-        args.bold_annotations = ask('Bold annotations (W/L, nf, m)? (y/n)', 'n', yes_no)
+        args.bold_annotations = ask('Bold annotations (W/L, nf, m, R/C)? (y/n)', 'n', yes_no)
     if args.annotation_background is None:
         args.annotation_background = ask('White W/L background? (y/n)', 'y', yes_no)
     if args.optimize_annotations is None:
@@ -2194,9 +2218,9 @@ def main(argv=None):
     parser.add_argument('--text-scale', type=float,
                         help='Scale all labels from 0.25 to 4; 1 = 100%% (default: 1)')
     parser.add_argument('--annotation-color',
-                        help=f'W/L, nf and m colour as #RRGGBB (default: {ANNOTATION_COLOR})')
+                        help=f'W/L, nf, m and R/C value colour as #RRGGBB (default: {ANNOTATION_COLOR})')
     parser.add_argument('--bold-annotations', choices=('true', 'false'),
-                        help='Embolden W/L, nf and m labels (default: false)')
+                        help='Embolden W/L, nf, m and R/C value labels (default: false)')
     parser.add_argument('--annotation-background', choices=('true', 'false'),
                         help='White backdrop behind W/L fractions (default: true)')
     parser.add_argument('--optimize-annotations', choices=('true', 'false'),
@@ -2209,6 +2233,8 @@ def main(argv=None):
     parser.add_argument('--instance-port-color', help=f'Instance pin and label colour (default: {PORT_COLOR})')
     parser.add_argument('--show-fingers', choices=('true', 'false'), help='Include finger counts (default: false)')
     parser.add_argument('--show-multiplier', choices=('true', 'false'), help='Include multipliers (default: false)')
+    parser.add_argument('--show-component-values', choices=('true', 'false'),
+                        help='Retain displayed resistor/capacitor values (default: false)')
     parser.add_argument('--hide-body', choices=('true', 'false'),
                         help='Hide recognized MOSFET body leads, pins and attached branches (default: false)')
     parser.add_argument('--show-ports-on-node', choices=('true', 'false'),
@@ -2281,6 +2307,7 @@ def main(argv=None):
                      instance_labels=identities,
                      show_fingers=args.show_fingers == 'true',
                      show_multiplier=args.show_multiplier == 'true',
+                     show_component_values=args.show_component_values == 'true',
                      ignore_disabled=args.ignore_disabled == 'true',
                      instance_port_color=args.instance_port_color,
                      text_scale=args.text_scale,

@@ -22,6 +22,7 @@ unless(boundp('Sch2PNGOptions)
   Sch2PNGOptions['ioLabelColor] = "#222222"
   Sch2PNGOptions['fractions] = t
   Sch2PNGOptions['showWLUnits] = nil
+  Sch2PNGOptions['showComponentValues] = nil
   Sch2PNGOptions['fingers] = nil
   Sch2PNGOptions['multiplier] = nil
   Sch2PNGOptions['hideBody] = nil
@@ -60,7 +61,7 @@ unless(boundp('Sch2PNGCancelled) Sch2PNGCancelled = makeTable('Sch2PNGCancelled 
 
 ; Rebuild changed UI definitions on reload. Existing editor windows may still
 ; display their old menu; opening a fresh schematic tab installs the new menu.
-unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 12
+unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 13
   when(boundp('Sch2PNGConfigForm) && Sch2PNGConfigForm
     when(hiIsFormDisplayed(Sch2PNGConfigForm) hiFormCancel(Sch2PNGConfigForm))
     ; Cadence's form deletion API is hiDeleteForm. Only clear our cached
@@ -71,7 +72,7 @@ unless(boundp('Sch2PNGUIRevision) && Sch2PNGUIRevision == 12
   )
   Sch2PNGConfigForm = nil
   Sch2PNGMainMenu = nil
-  Sch2PNGUIRevision = 12
+  Sch2PNGUIRevision = 13
 )
 
 procedure(Sch2PNGMessage(msg @optional (failed nil))
@@ -171,6 +172,7 @@ procedure(Sch2PNGStart(svg png labels jobDir)
       " --transparent-background " if(Sch2PNGOptions['transparentBackground] then "true" else "false")
       " --show-wl " if(Sch2PNGOptions['fractions] then "true" else "false")
       " --show-wl-units " if(Sch2PNGOptions['showWLUnits] then "true" else "false")
+      " --show-component-values " if(Sch2PNGOptions['showComponentValues] then "true" else "false")
       " --show-fingers " if(Sch2PNGOptions['fingers] then "true" else "false")
       " --show-multiplier " if(Sch2PNGOptions['multiplier] then "true" else "false")
       " --hide-body " if(Sch2PNGOptions['hideBody] then "true" else "false")
@@ -1002,6 +1004,7 @@ procedure(Sch2PNGApplySettings()
       Sch2PNGOptions['transparentBackground] = f->transparentBackground->value
       Sch2PNGOptions['fractions] = f->fractions->value
       Sch2PNGOptions['showWLUnits] = f->showWLUnits->value
+      Sch2PNGOptions['showComponentValues] = f->showComponentValues->value
       Sch2PNGOptions['fingers] = f->fingers->value
       Sch2PNGOptions['multiplier] = f->multiplier->value
       Sch2PNGOptions['hideBody] = f->hideBody->value
@@ -1046,8 +1049,8 @@ procedure(Sch2PNGSettings()
         hiCreateIntField(?name 'margin ?prompt "Padding (SVG units)" ?value 32)
         hiCreateFloatField(?name 'stroke ?prompt "Line width (SVG units)" ?value 3.5)
         hiCreateFloatField(?name 'textScale ?prompt "Text scale (25-400%)" ?value 100.0)
-        hiCreateStringField(?name 'annotationColor ?prompt "Annotation colour (#RRGGBB)" ?value "#0072B2")
-        hiCreateBooleanButton(?name 'annotationBold ?buttonText "Bold annotations (W/L, nf, m)" ?value nil)
+        hiCreateStringField(?name 'annotationColor ?prompt "W/L, nf, m, R/C colour (#RRGGBB)" ?value "#0072B2")
+        hiCreateBooleanButton(?name 'annotationBold ?buttonText "Bold annotations (W/L, nf, m, R/C)" ?value nil)
         hiCreateBooleanButton(?name 'annotationBackground ?buttonText "White W/L background" ?value t)
         hiCreateBooleanButton(?name 'optimizeAnnotations ?buttonText "Optimize annotation placement" ?value t)
         hiCreateBooleanButton(?name 'transparentBackground ?buttonText "Transparent export background" ?value nil)
@@ -1058,6 +1061,7 @@ procedure(Sch2PNGSettings()
         hiCreateBooleanButton(?name 'ignorePowerPort ?buttonText "Ignore power port" ?value t)
         hiCreateBooleanButton(?name 'fractions ?buttonText "Include W/L" ?value t)
         hiCreateBooleanButton(?name 'showWLUnits ?buttonText "Show W/L units (auto nm/um)" ?value nil)
+        hiCreateBooleanButton(?name 'showComponentValues ?buttonText "Show component values (R/C)" ?value nil)
         hiCreateBooleanButton(?name 'fingers ?buttonText "Include finger count (nf)" ?value nil)
         hiCreateBooleanButton(?name 'multiplier ?buttonText "Include total multiplier (m)" ?value nil)
         hiCreateBooleanButton(?name 'hideBody ?buttonText "Hide MOSFET body connections" ?value nil)
@@ -1091,6 +1095,7 @@ procedure(Sch2PNGSettings()
     Sch2PNGConfigForm->instanceColor->value = Sch2PNGOptions['instanceColor]
     Sch2PNGConfigForm->fractions->value = Sch2PNGOptions['fractions]
     Sch2PNGConfigForm->showWLUnits->value = Sch2PNGOptions['showWLUnits]
+    Sch2PNGConfigForm->showComponentValues->value = Sch2PNGOptions['showComponentValues]
     Sch2PNGConfigForm->fingers->value = Sch2PNGOptions['fingers]
     Sch2PNGConfigForm->multiplier->value = Sch2PNGOptions['multiplier]
     Sch2PNGConfigForm->hideBody->value = Sch2PNGOptions['hideBody]
